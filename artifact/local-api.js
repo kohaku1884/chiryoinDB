@@ -35,7 +35,7 @@ export function createLocalApi(storage, now = () => new Date()) {
       ['b-admin@example.com', 'B社 管理者', 'company_admin', 2, null], ['b1@example.com', 'B院 担当', 'clinic_staff', 2, 3],
     ].map(([email, name, role, company_id, clinic_id]) => ({ email, name, role, company_id, clinic_id }));
     db.patients = []; db.cases = []; db.records = [];
-    // サンプルの案件（実行日からの相対月）
+    // サンプルの患者（実行日からの相対月）
     const cur = curYm(), p1 = subYm(cur, 1), p2 = subYm(cur, 2);
     const id = (k) => item(db, k).id;
     const add = (clinic, name, birth, accident, first, firstMonth, recs) => {
@@ -207,7 +207,7 @@ export function createLocalApi(storage, now = () => new Date()) {
       p = { id: ++db.n.patient, company_id: clinic.company_id, seq, name, birth };
       db.patients.push(p);
     } else if (db.cases.some((c) => c.patient_id === p.id && c.accident_date === body.accident_date)) {
-      throw err(409, '同じ患者・同じ事故日の案件が既に登録されています');
+      throw err(409, '同じ患者・同じ事故日の登録が既にあります');
     }
     const caseNo = Math.max(0, ...db.cases.filter((c) => c.patient_id === p.id).map((c) => c.case_no)) + 1;
     const c = { id: ++db.n.case, patient_id: p.id, company_id: clinic.company_id, clinic_id: clinic.id, case_no: caseNo, accident_date: body.accident_date, first_visit: body.first_visit, first_month: body.ym, ended_month: null };
@@ -225,7 +225,7 @@ export function createLocalApi(storage, now = () => new Date()) {
     assertEditable(c.clinic_id, body.ym);
     const accident = body.accident_date ?? c.accident_date, firstVisit = body.first_visit ?? c.first_visit;
     checkCaseDates(accident, firstVisit);
-    if (db.cases.some((x) => x.patient_id === c.patient_id && x.accident_date === accident && x.id !== c.id)) throw err(409, '同じ患者・同じ事故日の案件が既に登録されています');
+    if (db.cases.some((x) => x.patient_id === c.patient_id && x.accident_date === accident && x.id !== c.id)) throw err(409, '同じ患者・同じ事故日の登録が既にあります');
     c.accident_date = accident; c.first_visit = firstVisit;
     return { ok: true };
   });
@@ -234,7 +234,7 @@ export function createLocalApi(storage, now = () => new Date()) {
     requireAuth(user);
     const { r, c } = recordOf(user, params.id);
     assertEditable(c.clinic_id, r.ym);
-    if (r.state === 'ended') throw bad('終了した案件は編集できません');
+    if (r.state === 'ended') throw bad('終了した患者は編集できません');
     r.vals = mergeVals(enabledItems(c.company_id), { ...r.vals }, body.vals, r.ym);
     return { ok: true };
   });
@@ -259,7 +259,7 @@ export function createLocalApi(storage, now = () => new Date()) {
     return { ok: true };
   });
 
-  // 案件一覧・経過・集計
+  // 患者一覧・経過・集計
   route('GET', '/api/cases', ({ user, query }) => {
     requireAuth(user);
     const clinics = query.clinic_id ? [clinicOf(user, query.clinic_id)] : scopedClinics(user);

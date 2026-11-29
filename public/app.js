@@ -57,7 +57,7 @@ function render() {
       <span class="who">${esc(S.me.name)}（${ROLE[S.me.role]}）</span>
       <button class="ghost" id="logout">ログアウト</button></header>
     <nav><button data-tab="sheet" class="${S.tab === 'sheet' ? 'on' : ''}">月次シート</button>
-      <button data-tab="cases" class="${S.tab === 'cases' ? 'on' : ''}">案件一覧</button>
+      <button data-tab="cases" class="${S.tab === 'cases' ? 'on' : ''}">患者一覧</button>
       <button data-tab="summary" class="${S.tab === 'summary' ? 'on' : ''}">集計</button>
       ${canManage ? `<button data-tab="manage" class="${S.tab === 'manage' ? 'on' : ''}">管理</button>` : ''}</nav>
     <main id="main"></main>`;
@@ -152,26 +152,26 @@ function sheetHtml(sh) {
     ? `<div class="note">この月は編集ロック中です（月が終わって2か月経過）。${S.me.role === 'admin' ? `<button class="ghost" data-lock="0">ロックを解除</button>` : '修正が必要な場合は運営にご連絡ください。'}</div>`
     : (S.me.role === 'admin' && sh.past ? `<div class="note">この月は運営によりロック解除中です。<button class="ghost" data-lock="1">再ロック</button></div>` : '');
   return `${lockBar}
-    <section class="card"><h2>新規案件（今月から通院）</h2><p class="sub">${esc(sh.clinic.name)} ／ ${esc(sh.ym)}</p>
-      ${sh.new.length ? `<table><thead><tr>${head}</tr></thead><tbody>${sh.new.map((r) => row(r, false)).join('')}${sumRow('小計', sh.totals.new, '')}</tbody></table>` : '<div class="empty">新規の案件はありません</div>'}
+    <section class="card"><h2>新規患者（今月から通院）</h2><p class="sub">${esc(sh.clinic.name)} ／ ${esc(sh.ym)}</p>
+      ${sh.new.length ? `<table><thead><tr>${head}</tr></thead><tbody>${sh.new.map((r) => row(r, false)).join('')}${sumRow('小計', sh.totals.new, '')}</tbody></table>` : '<div class="empty">新規の患者はありません</div>'}
       ${sh.locked ? '' : `<form id="add" class="inline-form">
         <input name="name" placeholder="氏名" aria-label="氏名" required maxlength="50">
         <label class="f">生年月日<input name="birth" type="date" required></label>
         <label class="f">事故日<input name="accident_date" type="date" required></label>
         <label class="f">初診日<input name="first_visit" type="date" required></label>
-        <button class="btn">案件を追加</button></form>
+        <button class="btn">患者を追加</button></form>
       <p class="sub">同じ氏名・生年月日の患者がいる場合は同一人物として、その人の新しい事故として追加されます。</p>`}
     </section>
-    <section class="card"><h2>既存案件（先月以前から継続）</h2>
-      <p class="sub">通院日数・請求金額・請求部位数は毎月0から入力します（累計通院日数は自動集計）。弁護士紹介済みは前月の状態を引き継ぎます。通院を続けている案件は「継続」、通院をやめた案件は「終了」を押してください。</p>
-      ${pendingCount ? `<div class="note">未確認の案件が ${pendingCount} 名います</div>` : ''}
-      ${sh.existing.length ? `<table><thead><tr>${head}<th>状態</th><th></th></tr></thead><tbody>${sh.existing.map((r) => row(r, true)).join('')}${sumRow('小計（終了を除く）', sh.totals.existing, '<td></td><td></td>')}</tbody></table>` : '<div class="empty">既存の案件はありません</div>'}
+    <section class="card"><h2>既存患者（先月以前から継続）</h2>
+      <p class="sub">通院日数・請求金額・請求部位数は毎月0から入力します（累計通院日数は自動集計）。弁護士紹介済みは前月の状態を引き継ぎます。通院を続けている患者は「継続」、通院をやめた患者は「終了」を押してください。</p>
+      ${pendingCount ? `<div class="note">未確認の患者が ${pendingCount} 名います</div>` : ''}
+      ${sh.existing.length ? `<table><thead><tr>${head}<th>状態</th><th></th></tr></thead><tbody>${sh.existing.map((r) => row(r, true)).join('')}${sumRow('小計（終了を除く）', sh.totals.existing, '<td></td><td></td>')}</tbody></table>` : '<div class="empty">既存の患者はありません</div>'}
     </section>
     <section class="card"><h2>院合計</h2><table><thead><tr><th colspan="5"></th>${sh.items.map((i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`).join('')}${showCum ? '<th class="num">累計通院日数</th>' : ''}</tr></thead>
       <tbody>${sumRow('新規 + 既存（終了を除く）', sh.totals.all, '')}</tbody></table></section>`;
 }
 
-// ---------------- 案件一覧 ----------------
+// ---------------- 患者一覧 ----------------
 async function loadCases() {
   const c = S.cl;
   const qs = new URLSearchParams({ q: c.q, status: c.status, lawyer: c.lawyer });
@@ -191,12 +191,12 @@ function renderCases() {
       <button class="btn">絞り込む</button>
     </form>
     <div class="err" id="err"></div>
-    <section class="card"><h2>案件一覧</h2><p class="sub">${c.list.length} 件。累計は、これまでの全期間の合計です。</p>
+    <section class="card"><h2>患者一覧</h2><p class="sub">${c.list.length} 件。累計は、これまでの全期間の合計です。</p>
       ${c.list.length ? `<table><thead><tr><th>ID</th><th>氏名</th>${multi ? '<th>院</th>' : ''}<th>事故日</th><th>初診日</th><th>状態</th><th class="chk">弁護士紹介</th><th class="num">累計通院日数</th><th class="num">累計請求金額</th><th>最終入力月</th><th></th></tr></thead><tbody>
       ${c.list.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.name)}</td>${multi ? `<td>${esc(r.clinic_name)}</td>` : ''}<td>${esc(r.accident_date)}</td><td>${esc(r.first_visit)}</td>
         <td><span class="tag ${r.status === 'ended' ? 'ended' : 'confirmed'}">${r.status === 'ended' ? `終了（${esc(r.ended_month)}）` : '通院中'}</span></td>
         <td class="chk">${r.lawyer ? '✓' : '−'}</td><td class="num">${r.cum_days}</td><td class="num">${yen(r.cum_amount)}</td><td>${esc(r.last_ym ?? '')}</td>
-        <td><button class="ghost" data-hist="${r.case_id}">経過を見る</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">該当する案件はありません</div>'}
+        <td><button class="ghost" data-hist="${r.case_id}">経過を見る</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">該当する患者はありません</div>'}
     </section>
     <div id="hist"></div>`;
   const f = document.getElementById('cl-filter');
@@ -246,8 +246,8 @@ function renderSummary() {
   main.innerHTML = `
     <div class="bar"><button class="ghost" id="sm-prev">◀</button><input type="month" id="sm-ym" value="${esc(sm.ym)}" max="${shiftYm(curYm(), 1)}"><button class="ghost" id="sm-next">▶</button></div>
     <div class="err" id="err"></div>
-    <section class="card"><h2>月別集計</h2><p class="sub">終了した案件は含みません。通院日数は「末日」時点の合計です。</p>
-      <table><thead><tr><th>会社</th><th>院</th><th class="num">案件数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
+    <section class="card"><h2>月別集計</h2><p class="sub">終了した患者は含みません。通院日数は「末日」時点の合計です。</p>
+      <table><thead><tr><th>会社</th><th>院</th><th class="num">患者数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
       <tbody>${body}</tbody></table></section>`;
   const go = async (ym) => { try { await loadSummary(ym); renderSummary(); } catch (e) { document.getElementById('err').textContent = e.message; } };
   document.getElementById('sm-prev').onclick = () => go(shiftYm(sm.ym, -1));

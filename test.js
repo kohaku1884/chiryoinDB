@@ -34,7 +34,7 @@ test('未ログインは拒否', async () => {
   assert.equal((await (await client())('GET', '/api/clinics')).status, 401);
 });
 
-test('マスター項目は交通事故用の7項目（氏名・初診日・事故日は案件の基本情報）', async () => {
+test('マスター項目は交通事故用の7項目（氏名・初診日・事故日は患者の基本情報）', async () => {
   const c = await client('a1@example.com');
   const s = await sheet(c, 1, CUR);
   assert.deepEqual(s.items.map((i) => i.label), [
@@ -43,7 +43,7 @@ test('マスター項目は交通事故用の7項目（氏名・初診日・事�
   assert.equal(s.items.at(-1).type, 'check');
 });
 
-test('同一人物の複数事故は同じ患者の別案件になる', async () => {
+test('同一人物の複数事故は同じ患者の別患者になる', async () => {
   const c = await client('a1@example.com');
   const r1 = await c('POST', '/api/cases', newCase(1, CUR, { name: '事故太郎', accident_date: `${PREV}-05`, first_visit: `${PREV}-10` }));
   assert.equal(r1.status, 200); assert.equal(r1.data.existing_patient, false);
@@ -199,7 +199,7 @@ test('2か月経過でロック、解除は運営のみ', async () => {
   assert.equal((await put(a1, rid, 'amount', 2)).status, 423);
 });
 
-test('案件一覧: 検索・絞り込み・累計・権限', async () => {
+test('患者一覧: 検索・絞り込み・累計・権限', async () => {
   const c = await client('a2@example.com'); // A2院（clinic 2）
   await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 一郎', birth: '1960-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
   await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 二郎', birth: '1961-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
@@ -221,7 +221,7 @@ test('案件一覧: 検索・絞り込み・累計・権限', async () => {
   // 経過
   const h = (await c('GET', `/api/cases/${one.case_id}/history`)).data;
   assert.deepEqual(h.rows.map((r) => r.ym), [PREV, CUR]);
-  // 権限: 院担当者は自院のみ。他院・他社の案件は見えない
+  // 権限: 院担当者は自院のみ。他院・他社の患者は見えない
   assert.ok(all.every((r) => r.clinic_id === 2));
   assert.equal((await c('GET', '/api/cases?clinic_id=1')).status, 403);
   const b1 = await client('b1@example.com');

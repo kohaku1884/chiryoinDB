@@ -90,7 +90,7 @@ export function createApp({ db, devLogin = true }) {
   }
 
   // ---- 月次シート ----
-  // 既存案件（先月以前から継続）の月次レコードを自動生成。引き継ぐのは carry=1 の項目（弁護士紹介済みなど）だけ。
+  // 既存患者（先月以前から継続）の月次レコードを自動生成。引き継ぐのは carry=1 の項目（弁護士紹介済みなど）だけ。
   // 通院日数・請求金額などは毎月0から入力する。
   function carryOver(clinicId, ym) {
     const carryIds = all('SELECT id FROM items WHERE carry=1').map((i) => String(i.id));
@@ -111,7 +111,7 @@ export function createApp({ db, devLogin = true }) {
     carryOver(clinic.id, ym);
     const items = enabledItems(clinic.company_id);
     const dend = items.find((i) => i.key === 'dend');
-    // 累計通院日数 = 事故案件ごとの「通院日数（末日）」の月次合計（この月まで）
+    // 累計通院日数 = 事故ごとの患者ごとの「通院日数（末日）」の月次合計（この月まで）
     const cumulative = {};
     if (dend) {
       for (const r of all(`SELECT r.case_id, r.vals FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id=? AND r.ym<=?`, clinic.id, ym)) {
@@ -189,7 +189,7 @@ export function createApp({ db, devLogin = true }) {
     if (firstVisit < accident) throw bad('初診日が事故日より前になっています');
   }
 
-  // 事故案件の登録。同じ氏名+生年月日の患者が会社内にいれば同一人物として、その人の事故として追加する
+  // 事故ごとの患者の登録。同じ氏名+生年月日の患者が会社内にいれば同一人物として、その人の事故として追加する
   route('POST', '/api/cases', ({ user, body }) => {
     requireAuth(user);
     const clinic = clinicOf(user, body.clinic_id);
@@ -209,7 +209,7 @@ export function createApp({ db, devLogin = true }) {
         const id = run('INSERT INTO patients(company_id,seq,name,birth) VALUES (?,?,?,?)', clinic.company_id, seq, name, birth).lastInsertRowid;
         p = { id };
       } else if (get('SELECT 1 FROM cases WHERE patient_id=? AND accident_date=?', p.id, body.accident_date)) {
-        throw new HttpError(409, '同じ患者・同じ事故日の案件が既に登録されています');
+        throw new HttpError(409, '同じ患者・同じ事故日の登録が既にあります');
       }
       const caseNo = get('SELECT COALESCE(MAX(case_no),0)+1 n FROM cases WHERE patient_id=?', p.id).n;
       const cid = run(`INSERT INTO cases(patient_id,company_id,clinic_id,case_no,accident_date,first_visit,first_month) VALUES (?,?,?,?,?,?,?)`,
@@ -231,7 +231,7 @@ export function createApp({ db, devLogin = true }) {
     const firstVisit = body.first_visit ?? c.first_visit;
     checkCaseDates(accident, firstVisit);
     if (get('SELECT 1 FROM cases WHERE patient_id=? AND accident_date=? AND id<>?', c.patient_id, accident, c.id)) {
-      throw new HttpError(409, '同じ患者・同じ事故日の案件が既に登録されています');
+      throw new HttpError(409, '同じ患者・同じ事故日の登録が既にあります');
     }
     run('UPDATE cases SET accident_date=?, first_visit=? WHERE id=?', accident, firstVisit, c.id);
     return { ok: true };
@@ -242,13 +242,13 @@ export function createApp({ db, devLogin = true }) {
     requireAuth(user);
     const r = recordOf(user, params.id);
     assertEditable(r.clinic_id, r.ym);
-    if (r.state === 'ended') throw bad('終了した案件は編集できません');
+    if (r.state === 'ended') throw bad('終了した患者は編集できません');
     const vals = mergeVals(enabledItems(r.company_id), JSON.parse(r.vals), body.vals, r.ym);
     run('UPDATE records SET vals=? WHERE id=?', JSON.stringify(vals), r.id);
     return { ok: true };
   });
 
-  // 既存案件の継続確認 / 終了 / 取消
+  // 既存患者の継続確認 / 終了 / 取消
   route('POST', '/api/records/:id/state', ({ user, params, body }) => {
     requireAuth(user);
     const r = recordOf(user, params.id);
@@ -263,11 +263,11 @@ export function createApp({ db, devLogin = true }) {
     return { ok: true };
   });
 
-  // ---- 案件一覧・経過・集計 ----
+  // ---- 患者一覧・経過・集計 ----
   const keyIds = () => Object.fromEntries(all('SELECT id,key FROM items WHERE key IS NOT NULL').map((i) => [i.key, i.id]));
   const coName = (id) => get('SELECT name FROM companies WHERE id=?', id)?.name ?? '';
 
-  // 案件一覧（全期間）。q: 氏名の部分一致 / status: active|ended / lawyer: 1|0
+  // 患者一覧（全期間）。q: 氏名の部分一致 / status: active|ended / lawyer: 1|0
   route('GET', '/api/cases', ({ user, query }) => {
     requireAuth(user);
     const clinics = query.clinic_id ? [clinicOf(user, query.clinic_id)] : scopedClinics(user);
@@ -301,7 +301,7 @@ export function createApp({ db, devLogin = true }) {
     return out;
   });
 
-  // 1案件の月別の経過
+  // 1患者の月別の経過
   route('GET', '/api/cases/:id/history', ({ user, params }) => {
     requireAuth(user);
     const c = get('SELECT c.*, p.name, p.birth FROM cases c JOIN patients p ON p.id=c.patient_id WHERE c.id=?', Number(params.id));

@@ -33,7 +33,7 @@ export function openDb(file = process.env.DB_FILE || 'data.db') {
       id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
       seq INTEGER NOT NULL, name TEXT NOT NULL, birth TEXT NOT NULL,
       UNIQUE(company_id, seq), UNIQUE(company_id, name, birth));
-    -- 事故案件。同一人物が複数の事故に遭った場合は、事故ごとに1行（case_no=1,2,...）
+    -- 事故ごとの患者。同一人物が複数の事故に遭った場合は、事故ごとに1行（case_no=1,2,...）
     CREATE TABLE IF NOT EXISTS cases(
       id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES patients(id),
       company_id INTEGER NOT NULL REFERENCES companies(id),
@@ -41,7 +41,7 @@ export function openDb(file = process.env.DB_FILE || 'data.db') {
       accident_date TEXT NOT NULL, first_visit TEXT NOT NULL,
       first_month TEXT NOT NULL, ended_month TEXT,
       UNIQUE(patient_id, case_no), UNIQUE(patient_id, accident_date));
-    -- 月次記録（事故案件 × 月）。vals は {項目ID: 値}。state: pending / confirmed / ended
+    -- 月次記録（事故ごとの患者 × 月）。vals は {項目ID: 値}。state: pending / confirmed / ended
     CREATE TABLE IF NOT EXISTS records(
       id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id),
       ym TEXT NOT NULL, vals TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'pending',
@@ -54,7 +54,7 @@ export function openDb(file = process.env.DB_FILE || 'data.db') {
   return db;
 }
 
-// 交通事故コンサル用のマスター項目（氏名・初診日・事故日は案件の基本情報として別管理）
+// 交通事故コンサル用のマスター項目（氏名・初診日・事故日は患者の基本情報として別管理）
 export const DEFAULT_ITEMS = [
   { key: 'd10', label: '通院日数（10日時点）', type: 'number', carry: 0 },
   { key: 'd15', label: '通院日数（15日時点）', type: 'number', carry: 0 },
