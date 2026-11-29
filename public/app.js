@@ -98,7 +98,8 @@ function renderSheet() {
       <select id="clinic">${S.clinics.map((c) => `<option value="${c.id}" ${c.id === S.clinicId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <button class="ghost" id="prev">◀</button>
       ${monthSelect('ym', S.ym)}
-      <button class="ghost" id="next">▶</button>
+      <button class="ghost" id="next" aria-label="翌月">▶</button>
+      <button class="ghost" id="today" ${S.ym === curYm() ? 'disabled' : ''}>当月</button>
     </div>
     <div class="err" id="err">${esc(S.error)}</div>
     ${S.info ? `<div class="note">${esc(S.info)}</div>` : ''}
@@ -107,6 +108,7 @@ function renderSheet() {
   document.getElementById('ym').onchange = () => { S.ym = monthValue('ym'); loadSheet(); };
   document.getElementById('prev').onclick = () => { S.ym = shiftYm(S.ym, -1); loadSheet(); };
   document.getElementById('next').onclick = () => { S.ym = shiftYm(S.ym, 1); loadSheet(); };
+  document.getElementById('today').onclick = () => { S.ym = curYm(); loadSheet(); };
   if (!sh) return;
   const fail = (e) => { document.getElementById('err').textContent = e.message; };
   main.querySelectorAll('input[data-rec]').forEach((inp) => inp.onchange = async () => {
@@ -256,7 +258,7 @@ function renderSummary() {
   }
   if (groups.length > 1) body += line('全社合計', total(sm.rows), 'sum');
   main.innerHTML = `
-    <div class="bar"><button class="ghost" id="sm-prev">◀</button>${monthSelect('sm-ym', sm.ym)}<button class="ghost" id="sm-next">▶</button></div>
+    <div class="bar"><button class="ghost" id="sm-prev">◀</button>${monthSelect('sm-ym', sm.ym)}<button class="ghost" id="sm-next" aria-label="翌月">▶</button><button class="ghost" id="sm-today" ${sm.ym === curYm() ? 'disabled' : ''}>当月</button></div>
     <div class="err" id="err"></div>
     <section class="card"><h2>月別集計</h2><p class="sub">終了した患者は含みません。通院日数は「末日」時点の合計です。</p>
       <table><thead><tr><th>会社</th><th>院</th><th class="num">患者数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
@@ -264,6 +266,7 @@ function renderSummary() {
   const go = async (ym) => { try { await loadSummary(ym); renderSummary(); } catch (e) { document.getElementById('err').textContent = e.message; } };
   document.getElementById('sm-prev').onclick = () => go(shiftYm(sm.ym, -1));
   document.getElementById('sm-next').onclick = () => go(shiftYm(sm.ym, 1));
+  document.getElementById('sm-today').onclick = () => go(curYm());
   document.getElementById('sm-ym').onchange = () => go(monthValue('sm-ym'));
 }
 
