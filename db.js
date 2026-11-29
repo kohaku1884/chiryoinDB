@@ -28,24 +28,24 @@ export function openDb(file = process.env.DB_FILE || 'data.db') {
       company_id INTEGER NOT NULL REFERENCES companies(id),
       item_id INTEGER NOT NULL REFERENCES items(id),
       PRIMARY KEY(company_id, item_id));
-    -- 患者（人）。氏名+生年月日で会社内一意。seq は会社内連番で、表示IDは会社IDに紐付く
-    CREATE TABLE IF NOT EXISTS patients(
+    -- 人物（同一人物）。氏名+生年月日で会社内一意。seq は会社内連番で、表示IDは会社IDに紐付く
+    CREATE TABLE IF NOT EXISTS persons(
       id INTEGER PRIMARY KEY, company_id INTEGER NOT NULL REFERENCES companies(id),
       seq INTEGER NOT NULL, name TEXT NOT NULL, birth TEXT NOT NULL,
       UNIQUE(company_id, seq), UNIQUE(company_id, name, birth));
-    -- 事故ごとの患者。同一人物が複数の事故に遭った場合は、事故ごとに1行（case_no=1,2,...）
-    CREATE TABLE IF NOT EXISTS cases(
-      id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES patients(id),
+    -- 事故ごとの患者。同一人物が複数の事故に遭った場合は、事故ごとに1行（accident_no=1,2,...）
+    CREATE TABLE IF NOT EXISTS patients(
+      id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL REFERENCES persons(id),
       company_id INTEGER NOT NULL REFERENCES companies(id),
-      clinic_id INTEGER NOT NULL REFERENCES clinics(id), case_no INTEGER NOT NULL,
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id), accident_no INTEGER NOT NULL,
       accident_date TEXT NOT NULL, first_visit TEXT NOT NULL,
       first_month TEXT NOT NULL, ended_month TEXT,
-      UNIQUE(patient_id, case_no), UNIQUE(patient_id, accident_date));
+      UNIQUE(person_id, accident_no), UNIQUE(person_id, accident_date));
     -- 月次記録（事故ごとの患者 × 月）。vals は {項目ID: 値}。state: pending / confirmed / ended
     CREATE TABLE IF NOT EXISTS records(
-      id INTEGER PRIMARY KEY, case_id INTEGER NOT NULL REFERENCES cases(id),
+      id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES patients(id),
       ym TEXT NOT NULL, vals TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'pending',
-      UNIQUE(case_id, ym));
+      UNIQUE(patient_id, ym));
     -- 運営が解除した過去月（行があればロックされない）
     CREATE TABLE IF NOT EXISTS month_unlocks(
       clinic_id INTEGER NOT NULL REFERENCES clinics(id), ym TEXT NOT NULL,

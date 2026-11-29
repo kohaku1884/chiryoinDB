@@ -27,7 +27,7 @@ async function client(email) {
 
 const itemId = (key) => db.prepare('SELECT id FROM items WHERE key=?').get(key).id;
 const sheet = async (c, clinic, ym) => (await c('GET', `/api/sheet?clinic_id=${clinic}&ym=${ym}`)).data;
-const newCase = (clinic, ym, o = {}) => ({ clinic_id: clinic, ym, name: '患者', birth: '1980-01-01', accident_date: `${ym}-01`, first_visit: `${ym}-03`, ...o });
+const newPatient = (clinic, ym, o = {}) => ({ clinic_id: clinic, ym, name: '患者', birth: '1980-01-01', accident_date: `${ym}-01`, first_visit: `${ym}-03`, ...o });
 const put = (c, rid, key, v) => c('PUT', `/api/records/${rid}`, { vals: { [itemId(key)]: v } });
 
 test('未ログインは拒否', async () => {
@@ -45,32 +45,32 @@ test('マスター項目は交通事故用の7項目（氏名・初診日・事�
 
 test('同一人物の複数事故は同じ患者の別患者になる', async () => {
   const c = await client('a1@example.com');
-  const r1 = await c('POST', '/api/cases', newCase(1, CUR, { name: '事故太郎', accident_date: `${PREV}-05`, first_visit: `${PREV}-10` }));
-  assert.equal(r1.status, 200); assert.equal(r1.data.existing_patient, false);
-  const r2 = await c('POST', '/api/cases', newCase(1, CUR, { name: '事故太郎', accident_date: `${CUR}-02`, first_visit: `${CUR}-04` }));
-  assert.equal(r2.status, 200); assert.equal(r2.data.existing_patient, true); assert.equal(r2.data.case_no, 2);
+  const r1 = await c('POST', '/api/patients', newPatient(1, CUR, { name: '事故太郎', accident_date: `${PREV}-05`, first_visit: `${PREV}-10` }));
+  assert.equal(r1.status, 200); assert.equal(r1.data.existing_person, false);
+  const r2 = await c('POST', '/api/patients', newPatient(1, CUR, { name: '事故太郎', accident_date: `${CUR}-02`, first_visit: `${CUR}-04` }));
+  assert.equal(r2.status, 200); assert.equal(r2.data.existing_person, true); assert.equal(r2.data.accident_no, 2);
   const rows = (await sheet(c, 1, CUR)).new.filter((r) => r.name === '事故太郎');
   assert.equal(rows.length, 2);
   assert.deepEqual(rows.map((r) => r.code), ['C1-0001-1', 'C1-0001-2']); // 同じ患者ID、事故ごとの枝番
   assert.ok(rows.every((r) => r.multi));
   // 同じ事故日の二重登録は拒否
-  assert.equal((await c('POST', '/api/cases', newCase(1, CUR, { name: '事故太郎', accident_date: `${CUR}-02`, first_visit: `${CUR}-04` }))).status, 409);
+  assert.equal((await c('POST', '/api/patients', newPatient(1, CUR, { name: '事故太郎', accident_date: `${CUR}-02`, first_visit: `${CUR}-04` }))).status, 409);
   // 別の人（生年月日が違う）は別患者
-  const r3 = await c('POST', '/api/cases', newCase(1, CUR, { name: '事故太郎', birth: '1990-02-02' }));
-  assert.equal(r3.data.existing_patient, false);
+  const r3 = await c('POST', '/api/patients', newPatient(1, CUR, { name: '事故太郎', birth: '1990-02-02' }));
+  assert.equal(r3.data.existing_person, false);
 });
 
 test('日付の検証: 初診日は事故日以降、存在する日付のみ', async () => {
   const c = await client('a1@example.com');
-  assert.equal((await c('POST', '/api/cases', newCase(1, CUR, { name: 'X', accident_date: `${CUR}-10`, first_visit: `${CUR}-05` }))).status, 400);
-  assert.equal((await c('POST', '/api/cases', newCase(1, CUR, { name: 'X', accident_date: '2026-02-30' }))).status, 400);
-  assert.equal((await c('POST', '/api/cases', newCase(1, CUR, { name: 'X', birth: '' }))).status, 400);
-  assert.equal((await c('POST', '/api/cases', newCase(1, PREV, { name: 'X', accident_date: `${CUR}-01`, first_visit: `${CUR}-02` }))).status, 400); // 初診日がシートの月より後
+  assert.equal((await c('POST', '/api/patients', newPatient(1, CUR, { name: 'X', accident_date: `${CUR}-10`, first_visit: `${CUR}-05` }))).status, 400);
+  assert.equal((await c('POST', '/api/patients', newPatient(1, CUR, { name: 'X', accident_date: '2026-02-30' }))).status, 400);
+  assert.equal((await c('POST', '/api/patients', newPatient(1, CUR, { name: 'X', birth: '' }))).status, 400);
+  assert.equal((await c('POST', '/api/patients', newPatient(1, PREV, { name: 'X', accident_date: `${CUR}-01`, first_visit: `${CUR}-02` }))).status, 400); // 初診日がシートの月より後
 });
 
 test('月次入力: 通院日数の上限・順序、金額・部位数・チェック', async () => {
   const c = await client('a1@example.com');
-  await c('POST', '/api/cases', newCase(1, CUR, { name: '入力花子' }));
+  await c('POST', '/api/patients', newPatient(1, CUR, { name: '入力花子' }));
   const rid = (await sheet(c, 1, CUR)).new.find((r) => r.name === '入力花子').record_id;
   assert.equal((await put(c, rid, 'd10', 11)).status, 400); // 10日時点は10日まで
   assert.equal((await put(c, rid, 'd15', 16)).status, 400);
@@ -94,7 +94,7 @@ test('月次入力: 通院日数の上限・順序、金額・部位数・チェ
 
 test('翌月: 通院日数・金額は0から、弁護士紹介済みだけ引き継ぎ、累計通院日数は積み上がる', async () => {
   const c = await client('b1@example.com');
-  await c('POST', '/api/cases', newCase(3, PREV, { name: '繰越', accident_date: `${PREV}-01`, first_visit: `${PREV}-02` }));
+  await c('POST', '/api/patients', newPatient(3, PREV, { name: '繰越', accident_date: `${PREV}-01`, first_visit: `${PREV}-02` }));
   const rid = (await sheet(c, 3, PREV)).new[0].record_id;
   await put(c, rid, 'dend', 12); await put(c, rid, 'amount', 80000); await put(c, rid, 'lawyer', true);
   let s = await sheet(c, 3, CUR);
@@ -119,10 +119,10 @@ test('翌月: 通院日数・金額は0から、弁護士紹介済みだけ引�
 
 test('事故日・初診日の訂正', async () => {
   const c = await client('a1@example.com');
-  await c('POST', '/api/cases', newCase(1, CUR, { name: '訂正', birth: '1971-01-01', accident_date: `${CUR}-05`, first_visit: `${CUR}-06` }));
+  await c('POST', '/api/patients', newPatient(1, CUR, { name: '訂正', birth: '1971-01-01', accident_date: `${CUR}-05`, first_visit: `${CUR}-06` }));
   const row = (await sheet(c, 1, CUR)).new.find((r) => r.name === '訂正');
-  assert.equal((await c('PUT', `/api/cases/${row.case_id}`, { ym: CUR, first_visit: `${CUR}-04` })).status, 400); // 事故日より前
-  assert.equal((await c('PUT', `/api/cases/${row.case_id}`, { ym: CUR, accident_date: `${CUR}-03` })).status, 200);
+  assert.equal((await c('PUT', `/api/patients/${row.patient_id}`, { ym: CUR, first_visit: `${CUR}-04` })).status, 400); // 事故日より前
+  assert.equal((await c('PUT', `/api/patients/${row.patient_id}`, { ym: CUR, accident_date: `${CUR}-03` })).status, 200);
   assert.equal((await sheet(c, 1, CUR)).new.find((r) => r.name === '訂正').accident_date, `${CUR}-03`);
 });
 
@@ -138,7 +138,7 @@ test('権限: 他院・他社は閲覧/編集不可', async () => {
   const b1 = await client('b1@example.com');
   assert.equal((await put(b1, rid, 'amount', 1)).status, 403);
   assert.equal((await b1('POST', `/api/records/${rid}/state`, { state: 'ended' })).status, 403);
-  assert.equal((await b1('POST', '/api/cases', newCase(1, CUR))).status, 403);
+  assert.equal((await b1('POST', '/api/patients', newPatient(1, CUR))).status, 403);
 });
 
 test('管理: 会社管理者は自社に院/アカウントを追加可。項目設定は運営のみ', async () => {
@@ -180,15 +180,15 @@ test('不正な年月・先の月は拒否', async () => {
 test('2か月経過でロック、解除は運営のみ', async () => {
   const a1 = await client('a1@example.com');
   assert.equal((await sheet(a1, 1, ymOf(-2))).locked, false); // 2か月前はまだ編集可
-  db.prepare("INSERT INTO patients(company_id,seq,name,birth) VALUES (1,900,'古い','1950-01-01')").run();
-  const pid = db.prepare('SELECT id FROM patients WHERE seq=900').get().id;
-  const cid = db.prepare(`INSERT INTO cases(patient_id,company_id,clinic_id,case_no,accident_date,first_visit,first_month) VALUES (?,1,1,1,?,?,?)`).run(pid, `${OLD}-01`, `${OLD}-02`, OLD).lastInsertRowid;
-  const rid = db.prepare("INSERT INTO records(case_id,ym,state) VALUES (?,?,'confirmed')").run(cid, OLD).lastInsertRowid;
+  db.prepare("INSERT INTO persons(company_id,seq,name,birth) VALUES (1,900,'古い','1950-01-01')").run();
+  const pid = db.prepare('SELECT id FROM persons WHERE seq=900').get().id;
+  const cid = db.prepare(`INSERT INTO patients(person_id,company_id,clinic_id,accident_no,accident_date,first_visit,first_month) VALUES (?,1,1,1,?,?,?)`).run(pid, `${OLD}-01`, `${OLD}-02`, OLD).lastInsertRowid;
+  const rid = db.prepare("INSERT INTO records(patient_id,ym,state) VALUES (?,?,'confirmed')").run(cid, OLD).lastInsertRowid;
   assert.equal((await sheet(a1, 1, OLD)).locked, true);
   assert.equal((await put(a1, rid, 'amount', 1)).status, 423);
   assert.equal((await a1('POST', `/api/records/${rid}/state`, { state: 'ended' })).status, 423);
-  assert.equal((await a1('POST', '/api/cases', newCase(1, OLD, { name: '追加' }))).status, 423);
-  assert.equal((await a1('PUT', `/api/cases/${cid}`, { ym: OLD, first_visit: `${OLD}-05` })).status, 423);
+  assert.equal((await a1('POST', '/api/patients', newPatient(1, OLD, { name: '追加' }))).status, 423);
+  assert.equal((await a1('PUT', `/api/patients/${cid}`, { ym: OLD, first_visit: `${OLD}-05` })).status, 423);
   assert.equal((await a1('POST', '/api/lock', { clinic_id: 1, ym: OLD, locked: false })).status, 403);
   const aa = await client('a-admin@example.com');
   assert.equal((await aa('POST', '/api/lock', { clinic_id: 1, ym: OLD, locked: false })).status, 403);
@@ -201,8 +201,8 @@ test('2か月経過でロック、解除は運営のみ', async () => {
 
 test('患者一覧: 検索・絞り込み・累計・権限', async () => {
   const c = await client('a2@example.com'); // A2院（clinic 2）
-  await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 一郎', birth: '1960-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
-  await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 二郎', birth: '1961-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
+  await c('POST', '/api/patients', newPatient(2, PREV, { name: '一覧 一郎', birth: '1960-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
+  await c('POST', '/api/patients', newPatient(2, PREV, { name: '一覧 二郎', birth: '1961-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
   const ids = (await sheet(c, 2, PREV)).new;
   const r1 = ids.find((r) => r.name === '一覧 一郎').record_id;
   await put(c, r1, 'dend', 10); await put(c, r1, 'amount', 50000); await put(c, r1, 'lawyer', true);
@@ -211,25 +211,25 @@ test('患者一覧: 検索・絞り込み・累計・権限', async () => {
   const two = (await sheet(c, 2, CUR)).existing.find((r) => r.name === '一覧 二郎');
   await c('POST', `/api/records/${two.record_id}/state`, { state: 'ended' });
 
-  const all = (await c('GET', '/api/cases')).data;
+  const all = (await c('GET', '/api/patients')).data;
   const one = all.find((r) => r.name === '一覧 一郎');
   assert.deepEqual([one.cum_days, one.cum_amount, one.lawyer, one.status], [16, 80000, 1, 'active']);
   assert.equal(all.find((r) => r.name === '一覧 二郎').status, 'ended');
-  assert.deepEqual((await c('GET', '/api/cases?q=' + encodeURIComponent('一郎'))).data.map((r) => r.name), ['一覧 一郎']);
-  assert.ok((await c('GET', '/api/cases?status=ended')).data.every((r) => r.status === 'ended'));
-  assert.ok((await c('GET', '/api/cases?lawyer=1')).data.every((r) => r.lawyer === 1));
+  assert.deepEqual((await c('GET', '/api/patients?q=' + encodeURIComponent('一郎'))).data.map((r) => r.name), ['一覧 一郎']);
+  assert.ok((await c('GET', '/api/patients?status=ended')).data.every((r) => r.status === 'ended'));
+  assert.ok((await c('GET', '/api/patients?lawyer=1')).data.every((r) => r.lawyer === 1));
   // 経過
-  const h = (await c('GET', `/api/cases/${one.case_id}/history`)).data;
+  const h = (await c('GET', `/api/patients/${one.patient_id}/history`)).data;
   assert.deepEqual(h.rows.map((r) => r.ym), [PREV, CUR]);
   // 権限: 院担当者は自院のみ。他院・他社の患者は見えない
   assert.ok(all.every((r) => r.clinic_id === 2));
-  assert.equal((await c('GET', '/api/cases?clinic_id=1')).status, 403);
+  assert.equal((await c('GET', '/api/patients?clinic_id=1')).status, 403);
   const b1 = await client('b1@example.com');
-  assert.equal((await b1('GET', `/api/cases/${one.case_id}/history`)).status, 403);
-  assert.ok((await b1('GET', '/api/cases')).data.every((r) => r.clinic_id === 3));
+  assert.equal((await b1('GET', `/api/patients/${one.patient_id}/history`)).status, 403);
+  assert.ok((await b1('GET', '/api/patients')).data.every((r) => r.clinic_id === 3));
   // 会社管理者は自社の全院
   const aa = await client('a-admin@example.com');
-  assert.ok(new Set((await aa('GET', '/api/cases')).data.map((r) => r.clinic_id)).size >= 2);
+  assert.ok(new Set((await aa('GET', '/api/patients')).data.map((r) => r.clinic_id)).size >= 2);
 });
 
 test('集計: 権限の範囲だけ、終了を除く', async () => {
@@ -237,7 +237,7 @@ test('集計: 権限の範囲だけ、終了を除く', async () => {
   const sm = (await c('GET', `/api/summary?ym=${CUR}`)).data;
   assert.equal(sm.rows.length, 1);
   const r = sm.rows[0];
-  assert.deepEqual([r.clinic_name, r.cases, r.new_cases, r.ended], ['A2院', 1, 0, 1]); // 一郎のみ継続、二郎は終了
+  assert.deepEqual([r.clinic_name, r.patients, r.new_patients, r.ended], ['A2院', 1, 0, 1]); // 一郎のみ継続、二郎は終了
   assert.deepEqual([r.dend, r.amount, r.lawyer], [6, 30000, 1]);
   const ad = await client('admin@example.com');
   assert.equal((await ad('GET', `/api/summary?ym=${CUR}`)).data.rows.length, db.prepare('SELECT COUNT(*) n FROM clinics').get().n);

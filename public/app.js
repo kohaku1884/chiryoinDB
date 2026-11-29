@@ -57,7 +57,7 @@ function render() {
       <span class="who">${esc(S.me.name)}（${ROLE[S.me.role]}）</span>
       <button class="ghost" id="logout">ログアウト</button></header>
     <nav><button data-tab="sheet" class="${S.tab === 'sheet' ? 'on' : ''}">月次シート</button>
-      <button data-tab="cases" class="${S.tab === 'cases' ? 'on' : ''}">患者一覧</button>
+      <button data-tab="patients" class="${S.tab === 'patients' ? 'on' : ''}">患者一覧</button>
       <button data-tab="summary" class="${S.tab === 'summary' ? 'on' : ''}">集計</button>
       ${canManage ? `<button data-tab="manage" class="${S.tab === 'manage' ? 'on' : ''}">管理</button>` : ''}</nav>
     <main id="main"></main>`;
@@ -67,12 +67,12 @@ function render() {
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = async () => {
     S.tab = b.dataset.tab;
     if (S.tab === 'manage') S.manage = await api('GET', '/api/manage');
-    if (S.tab === 'cases') await loadCases();
+    if (S.tab === 'patients') await loadPatients();
     if (S.tab === 'summary') await loadSummary();
     render();
   });
   if (S.tab === 'manage') renderManage();
-  else if (S.tab === 'cases') renderCases();
+  else if (S.tab === 'patients') renderPatients();
   else if (S.tab === 'summary') renderSummary();
   else renderSheet();
 }
@@ -101,8 +101,8 @@ function renderSheet() {
     const value = inp.type === 'checkbox' ? inp.checked : inp.value;
     try { await api('PUT', `/api/records/${inp.dataset.rec}`, { vals: { [inp.dataset.item]: value } }); await loadSheet(); } catch (e) { fail(e); await loadSheet(e.message); }
   });
-  main.querySelectorAll('input[data-case]').forEach((inp) => inp.onchange = async () => {
-    try { await api('PUT', `/api/cases/${inp.dataset.case}`, { ym: S.ym, [inp.dataset.field]: inp.value }); await loadSheet(); } catch (e) { await loadSheet(e.message); }
+  main.querySelectorAll('input[data-patient]').forEach((inp) => inp.onchange = async () => {
+    try { await api('PUT', `/api/patients/${inp.dataset.patient}`, { ym: S.ym, [inp.dataset.field]: inp.value }); await loadSheet(); } catch (e) { await loadSheet(e.message); }
   });
   main.querySelectorAll('button[data-state]').forEach((b) => b.onclick = async () => {
     try { await api('POST', `/api/records/${b.dataset.rec}/state`, { state: b.dataset.state }); await loadSheet(); } catch (e) { fail(e); }
@@ -115,8 +115,8 @@ function renderSheet() {
     ev.preventDefault();
     const body = { clinic_id: S.clinicId, ym: S.ym, name: form.name.value, birth: form.birth.value, accident_date: form.accident_date.value, first_visit: form.first_visit.value };
     try {
-      const r = await api('POST', '/api/cases', body);
-      await loadSheet(null, r.existing_patient ? `既存の患者「${body.name}」に、${r.case_no}件目の事故として追加しました` : '');
+      const r = await api('POST', '/api/patients', body);
+      await loadSheet(null, r.existing_person ? `既存の患者「${body.name}」に、${r.accident_no}件目の事故として追加しました` : '');
     } catch (e) { fail(e); }
   };
 }
@@ -129,13 +129,13 @@ function sheetHtml(sh) {
   const row = (r, existing) => {
     const ended = r.state === 'ended';
     const ro = ended || sh.locked; // 終了済み・ロック中は入力不可
-    const date = (field, v) => ro ? `<td>${esc(v)}</td>` : `<td><input type="date" data-case="${r.case_id}" data-field="${field}" value="${esc(v)}"></td>`;
+    const date = (field, v) => ro ? `<td>${esc(v)}</td>` : `<td><input type="date" data-patient="${r.patient_id}" data-field="${field}" value="${esc(v)}"></td>`;
     const cell = (i) => {
       const v = r.vals[i.id], at = `data-rec="${r.record_id}" data-item="${i.id}"`;
       if (i.type === 'check') return `<td class="chk"><input type="checkbox" ${at} ${v ? 'checked' : ''} ${ro ? 'disabled' : ''} aria-label="${esc(i.label)}"></td>`;
       return ro ? `<td class="num">${yen(v)}</td>` : `<td class="num"><input type="number" min="0" step="1" ${DAY_MAX[i.key] ? `max="${DAY_MAX[i.key]}"` : ''} ${at} value="${v}"></td>`;
     };
-    return `<tr class="${ended ? 'ended' : ''}"><td>${esc(r.code)}</td><td>${esc(r.name)}${r.multi ? ` <span class="tag ended">事故${r.case_no}件目</span>` : ''}</td><td>${esc(r.birth)}</td>
+    return `<tr class="${ended ? 'ended' : ''}"><td>${esc(r.code)}</td><td>${esc(r.name)}${r.multi ? ` <span class="tag ended">事故${r.accident_no}件目</span>` : ''}</td><td>${esc(r.birth)}</td>
       ${date('accident_date', r.accident_date)}${date('first_visit', r.first_visit)}
       ${sh.items.map(cell).join('')}
       ${showCum ? `<td class="calc">${r.cumulative}</td>` : ''}
@@ -172,14 +172,14 @@ function sheetHtml(sh) {
 }
 
 // ---------------- 患者一覧 ----------------
-async function loadCases() {
+async function loadPatients() {
   const c = S.cl;
   const qs = new URLSearchParams({ q: c.q, status: c.status, lawyer: c.lawyer });
   if (c.clinic) qs.set('clinic_id', c.clinic);
-  c.list = await api('GET', `/api/cases?${qs}`);
+  c.list = await api('GET', `/api/patients?${qs}`);
 }
 
-function renderCases() {
+function renderPatients() {
   const c = S.cl, main = document.getElementById('main');
   const multi = S.clinics.length > 1;
   main.innerHTML = `
@@ -196,7 +196,7 @@ function renderCases() {
       ${c.list.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.name)}</td>${multi ? `<td>${esc(r.clinic_name)}</td>` : ''}<td>${esc(r.accident_date)}</td><td>${esc(r.first_visit)}</td>
         <td><span class="tag ${r.status === 'ended' ? 'ended' : 'confirmed'}">${r.status === 'ended' ? `終了（${esc(r.ended_month)}）` : '通院中'}</span></td>
         <td class="chk">${r.lawyer ? '✓' : '−'}</td><td class="num">${r.cum_days}</td><td class="num">${yen(r.cum_amount)}</td><td>${esc(r.last_ym ?? '')}</td>
-        <td><button class="ghost" data-hist="${r.case_id}">経過を見る</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">該当する患者はありません</div>'}
+        <td><button class="ghost" data-hist="${r.patient_id}">経過を見る</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">該当する患者はありません</div>'}
     </section>
     <div id="hist"></div>`;
   const f = document.getElementById('cl-filter');
@@ -204,10 +204,10 @@ function renderCases() {
     ev.preventDefault();
     const d = Object.fromEntries(new FormData(f));
     Object.assign(c, { clinic: d.clinic ?? '', q: d.q, status: d.status, lawyer: d.lawyer, history: null });
-    try { await loadCases(); renderCases(); } catch (e) { document.getElementById('err').textContent = e.message; }
+    try { await loadPatients(); renderPatients(); } catch (e) { document.getElementById('err').textContent = e.message; }
   };
   main.querySelectorAll('[data-hist]').forEach((b) => b.onclick = async () => {
-    try { c.history = await api('GET', `/api/cases/${b.dataset.hist}/history`); renderHistory(); } catch (e) { document.getElementById('err').textContent = e.message; }
+    try { c.history = await api('GET', `/api/patients/${b.dataset.hist}/history`); renderHistory(); } catch (e) { document.getElementById('err').textContent = e.message; }
   });
   if (c.history) renderHistory();
 }
@@ -215,8 +215,8 @@ function renderCases() {
 function renderHistory() {
   const h = S.cl.history;
   const th = (i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`;
-  document.getElementById('hist').innerHTML = `<section class="card"><h2>${esc(h.case.name)}　月別の経過</h2>
-    <p class="sub">事故日 ${esc(h.case.accident_date)} ／ 初診日 ${esc(h.case.first_visit)}</p>
+  document.getElementById('hist').innerHTML = `<section class="card"><h2>${esc(h.patient.name)}　月別の経過</h2>
+    <p class="sub">事故日 ${esc(h.patient.accident_date)} ／ 初診日 ${esc(h.patient.first_visit)}</p>
     <table><thead><tr><th>月</th>${h.items.map(th).join('')}<th>状態</th></tr></thead><tbody>
     ${h.rows.map((r) => `<tr><td>${esc(r.ym)}</td>${h.items.map((i) => `<td class="${i.type === 'check' ? 'chk' : 'num'}">${i.type === 'check' ? (r.vals[i.id] ? '✓' : '−') : yen(r.vals[i.id])}</td>`).join('')}
       <td><span class="tag ${r.state}">${{ pending: '未確認', confirmed: '継続', ended: '終了' }[r.state]}</span></td></tr>`).join('')}</tbody></table></section>`;
@@ -232,10 +232,10 @@ function renderSummary() {
   const sm = S.sm, main = document.getElementById('main');
   const num = (v) => (v == null ? '−' : yen(v));
   const add = (a, b) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0));
-  const FIELDS = ['cases', 'new_cases', 'ended', 'dend', 'amount', 'parts', 'lawyer'];
+  const FIELDS = ['patients', 'new_patients', 'ended', 'dend', 'amount', 'parts', 'lawyer'];
   const total = (rows) => rows.reduce((t, r) => { for (const f of FIELDS) t[f] = add(t[f], r[f]); return t; }, {});
-  const line = (label, r, cls = '', company = '') => `<tr class="${cls}"><td>${esc(company)}</td><td>${esc(label)}</td><td class="num">${num(r.cases)}</td><td class="num">${num(r.new_cases)}</td><td class="num">${num(r.ended)}</td>
-    <td class="num">${num(r.dend)}</td><td class="num">${num(r.amount)}</td><td class="num">${num(r.parts)}</td><td class="num">${r.lawyer == null ? '−' : `${r.lawyer}件（${r.cases ? Math.round((r.lawyer / r.cases) * 100) : 0}%）`}</td></tr>`;
+  const line = (label, r, cls = '', company = '') => `<tr class="${cls}"><td>${esc(company)}</td><td>${esc(label)}</td><td class="num">${num(r.patients)}</td><td class="num">${num(r.new_patients)}</td><td class="num">${num(r.ended)}</td>
+    <td class="num">${num(r.dend)}</td><td class="num">${num(r.amount)}</td><td class="num">${num(r.parts)}</td><td class="num">${r.lawyer == null ? '−' : `${r.lawyer}件（${r.patients ? Math.round((r.lawyer / r.patients) * 100) : 0}%）`}</td></tr>`;
   const groups = [...new Set(sm.rows.map((r) => r.company_id))].map((id) => sm.rows.filter((r) => r.company_id === id));
   let body = '';
   for (const g of groups) {

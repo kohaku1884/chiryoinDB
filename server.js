@@ -95,16 +95,16 @@ export function createApp({ db, devLogin = true }) {
   function carryOver(clinicId, ym) {
     const carryIds = all('SELECT id FROM items WHERE carry=1').map((i) => String(i.id));
     const missing = all(
-      `SELECT c.id FROM cases c
+      `SELECT c.id FROM patients c
        WHERE c.clinic_id=? AND c.first_month < ? AND (c.ended_month IS NULL OR c.ended_month >= ?)
-         AND NOT EXISTS (SELECT 1 FROM records r WHERE r.case_id=c.id AND r.ym=?)`,
+         AND NOT EXISTS (SELECT 1 FROM records r WHERE r.patient_id=c.id AND r.ym=?)`,
       clinicId, ym, ym, ym);
     for (const { id } of missing) {
-      const prev = get('SELECT vals FROM records WHERE case_id=? AND ym<? ORDER BY ym DESC LIMIT 1', id, ym);
+      const prev = get('SELECT vals FROM records WHERE patient_id=? AND ym<? ORDER BY ym DESC LIMIT 1', id, ym);
       const pv = prev ? JSON.parse(prev.vals) : {};
       const vals = {};
       for (const k of carryIds) if (pv[k] !== undefined) vals[k] = pv[k];
-      run('INSERT INTO records(case_id,ym,vals,state) VALUES (?,?,?,?)', id, ym, JSON.stringify(vals), 'pending');
+      run('INSERT INTO records(patient_id,ym,vals,state) VALUES (?,?,?,?)', id, ym, JSON.stringify(vals), 'pending');
     }
   }
   function buildSheet(clinic, ym) {
@@ -114,25 +114,25 @@ export function createApp({ db, devLogin = true }) {
     // 累計通院日数 = 事故ごとの患者ごとの「通院日数（末日）」の月次合計（この月まで）
     const cumulative = {};
     if (dend) {
-      for (const r of all(`SELECT r.case_id, r.vals FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id=? AND r.ym<=?`, clinic.id, ym)) {
-        cumulative[r.case_id] = (cumulative[r.case_id] || 0) + Number(JSON.parse(r.vals)[dend.id] || 0);
+      for (const r of all(`SELECT r.patient_id, r.vals FROM records r JOIN patients c ON c.id=r.patient_id WHERE c.clinic_id=? AND r.ym<=?`, clinic.id, ym)) {
+        cumulative[r.patient_id] = (cumulative[r.patient_id] || 0) + Number(JSON.parse(r.vals)[dend.id] || 0);
       }
     }
-    const caseCount = Object.fromEntries(all('SELECT patient_id, COUNT(*) n FROM cases WHERE company_id=? GROUP BY patient_id', clinic.company_id).map((x) => [x.patient_id, x.n]));
+    const accidentCount = Object.fromEntries(all('SELECT person_id, COUNT(*) n FROM patients WHERE company_id=? GROUP BY person_id', clinic.company_id).map((x) => [x.person_id, x.n]));
     const rows = all(
-      `SELECT r.id AS record_id, r.vals, r.state, c.id AS case_id, c.case_no, c.accident_date, c.first_visit, c.first_month,
-              p.id AS patient_id, p.seq, p.name, p.birth
-       FROM records r JOIN cases c ON c.id=r.case_id JOIN patients p ON p.id=c.patient_id
-       WHERE c.clinic_id=? AND r.ym=? ORDER BY p.seq, c.case_no`, clinic.id, ym).map((r) => {
+      `SELECT r.id AS record_id, r.vals, r.state, c.id AS patient_id, c.accident_no, c.accident_date, c.first_visit, c.first_month,
+              p.id AS person_id, p.seq, p.name, p.birth
+       FROM records r JOIN patients c ON c.id=r.patient_id JOIN persons p ON p.id=c.person_id
+       WHERE c.clinic_id=? AND r.ym=? ORDER BY p.seq, c.accident_no`, clinic.id, ym).map((r) => {
       const vals = JSON.parse(r.vals);
       const shown = {};
       for (const it of items) shown[it.id] = Number(vals[it.id] || 0);
       return {
-        record_id: r.record_id, case_id: r.case_id, patient_id: r.patient_id,
-        code: `C${clinic.company_id}-${String(r.seq).padStart(4, '0')}-${r.case_no}`,
+        record_id: r.record_id, patient_id: r.patient_id, person_id: r.person_id,
+        code: `C${clinic.company_id}-${String(r.seq).padStart(4, '0')}-${r.accident_no}`,
         name: r.name, birth: r.birth, accident_date: r.accident_date, first_visit: r.first_visit,
-        case_no: r.case_no, multi: caseCount[r.patient_id] > 1,
-        vals: shown, cumulative: cumulative[r.case_id] || 0, state: r.state, isNew: r.first_month === ym,
+        accident_no: r.accident_no, multi: accidentCount[r.person_id] > 1,
+        vals: shown, cumulative: cumulative[r.patient_id] || 0, state: r.state, isNew: r.first_month === ym,
       };
     });
     const sum = (list) => {
@@ -151,7 +151,7 @@ export function createApp({ db, devLogin = true }) {
   }
 
   function recordOf(u, id) {
-    const r = get(`SELECT r.*, c.clinic_id, c.company_id, c.patient_id FROM records r JOIN cases c ON c.id=r.case_id WHERE r.id=?`, Number(id));
+    const r = get(`SELECT r.*, c.clinic_id, c.company_id, c.person_id FROM records r JOIN patients c ON c.id=r.patient_id WHERE r.id=?`, Number(id));
     if (!r) throw notFound();
     clinicOf(u, r.clinic_id);
     return r;
@@ -183,14 +183,14 @@ export function createApp({ db, devLogin = true }) {
     return tx(() => buildSheet(clinic, ym));
   });
 
-  function checkCaseDates(accident, firstVisit) {
+  function checkAccidentDates(accident, firstVisit) {
     if (!isDate(accident)) throw bad('事故日を正しく入力してください');
     if (!isDate(firstVisit)) throw bad('初診日を正しく入力してください');
     if (firstVisit < accident) throw bad('初診日が事故日より前になっています');
   }
 
   // 事故ごとの患者の登録。同じ氏名+生年月日の患者が会社内にいれば同一人物として、その人の事故として追加する
-  route('POST', '/api/cases', ({ user, body }) => {
+  route('POST', '/api/patients', ({ user, body }) => {
     requireAuth(user);
     const clinic = clinicOf(user, body.clinic_id);
     const name = String(body.name || '').trim();
@@ -199,41 +199,41 @@ export function createApp({ db, devLogin = true }) {
     if (!isDate(birth)) throw bad('生年月日を正しく入力してください');
     if (!ymRe.test(body.ym || '')) throw bad('年月の形式が不正です');
     assertEditable(clinic.id, body.ym);
-    checkCaseDates(body.accident_date, body.first_visit);
+    checkAccidentDates(body.accident_date, body.first_visit);
     if (body.first_visit.slice(0, 7) > body.ym) throw bad('初診日がこの月より後になっています');
     return tx(() => {
-      let p = get('SELECT * FROM patients WHERE company_id=? AND name=? AND birth=?', clinic.company_id, name, birth);
-      const existingPatient = !!p;
+      let p = get('SELECT * FROM persons WHERE company_id=? AND name=? AND birth=?', clinic.company_id, name, birth);
+      const existingPerson = !!p;
       if (!p) {
-        const seq = get('SELECT COALESCE(MAX(seq),0)+1 s FROM patients WHERE company_id=?', clinic.company_id).s;
-        const id = run('INSERT INTO patients(company_id,seq,name,birth) VALUES (?,?,?,?)', clinic.company_id, seq, name, birth).lastInsertRowid;
+        const seq = get('SELECT COALESCE(MAX(seq),0)+1 s FROM persons WHERE company_id=?', clinic.company_id).s;
+        const id = run('INSERT INTO persons(company_id,seq,name,birth) VALUES (?,?,?,?)', clinic.company_id, seq, name, birth).lastInsertRowid;
         p = { id };
-      } else if (get('SELECT 1 FROM cases WHERE patient_id=? AND accident_date=?', p.id, body.accident_date)) {
+      } else if (get('SELECT 1 FROM patients WHERE person_id=? AND accident_date=?', p.id, body.accident_date)) {
         throw new HttpError(409, '同じ患者・同じ事故日の登録が既にあります');
       }
-      const caseNo = get('SELECT COALESCE(MAX(case_no),0)+1 n FROM cases WHERE patient_id=?', p.id).n;
-      const cid = run(`INSERT INTO cases(patient_id,company_id,clinic_id,case_no,accident_date,first_visit,first_month) VALUES (?,?,?,?,?,?,?)`,
-        p.id, clinic.company_id, clinic.id, caseNo, body.accident_date, body.first_visit, body.ym).lastInsertRowid;
-      run('INSERT INTO records(case_id,ym,state) VALUES (?,?,?)', cid, body.ym, 'confirmed');
-      return { ok: true, existing_patient: existingPatient, case_no: caseNo };
+      const accidentNo = get('SELECT COALESCE(MAX(accident_no),0)+1 n FROM patients WHERE person_id=?', p.id).n;
+      const cid = run(`INSERT INTO patients(person_id,company_id,clinic_id,accident_no,accident_date,first_visit,first_month) VALUES (?,?,?,?,?,?,?)`,
+        p.id, clinic.company_id, clinic.id, accidentNo, body.accident_date, body.first_visit, body.ym).lastInsertRowid;
+      run('INSERT INTO records(patient_id,ym,state) VALUES (?,?,?)', cid, body.ym, 'confirmed');
+      return { ok: true, existing_person: existingPerson, accident_no: accidentNo };
     });
   });
 
   // 事故日・初診日の修正（入力ミスの訂正用）
-  route('PUT', '/api/cases/:id', ({ user, params, body }) => {
+  route('PUT', '/api/patients/:id', ({ user, params, body }) => {
     requireAuth(user);
-    const c = get('SELECT * FROM cases WHERE id=?', Number(params.id));
+    const c = get('SELECT * FROM patients WHERE id=?', Number(params.id));
     if (!c) throw notFound();
     clinicOf(user, c.clinic_id);
     if (!ymRe.test(body.ym || '')) throw bad('年月の形式が不正です');
     assertEditable(c.clinic_id, body.ym);
     const accident = body.accident_date ?? c.accident_date;
     const firstVisit = body.first_visit ?? c.first_visit;
-    checkCaseDates(accident, firstVisit);
-    if (get('SELECT 1 FROM cases WHERE patient_id=? AND accident_date=? AND id<>?', c.patient_id, accident, c.id)) {
+    checkAccidentDates(accident, firstVisit);
+    if (get('SELECT 1 FROM patients WHERE person_id=? AND accident_date=? AND id<>?', c.person_id, accident, c.id)) {
       throw new HttpError(409, '同じ患者・同じ事故日の登録が既にあります');
     }
-    run('UPDATE cases SET accident_date=?, first_visit=? WHERE id=?', accident, firstVisit, c.id);
+    run('UPDATE patients SET accident_date=?, first_visit=? WHERE id=?', accident, firstVisit, c.id);
     return { ok: true };
   });
 
@@ -256,9 +256,9 @@ export function createApp({ db, devLogin = true }) {
     assertEditable(r.clinic_id, r.ym);
     tx(() => {
       run('UPDATE records SET state=? WHERE id=?', body.state, r.id);
-      run('UPDATE cases SET ended_month=? WHERE id=?', body.state === 'ended' ? r.ym : null, r.case_id);
+      run('UPDATE patients SET ended_month=? WHERE id=?', body.state === 'ended' ? r.ym : null, r.patient_id);
       // 終了を取り消した場合、それ以降の月に作られた自動コピーは破棄してやり直す
-      if (body.state !== 'ended') run("DELETE FROM records WHERE case_id=? AND ym>? AND state='pending'", r.case_id, r.ym);
+      if (body.state !== 'ended') run("DELETE FROM records WHERE patient_id=? AND ym>? AND state='pending'", r.patient_id, r.ym);
     });
     return { ok: true };
   });
@@ -268,23 +268,23 @@ export function createApp({ db, devLogin = true }) {
   const coName = (id) => get('SELECT name FROM companies WHERE id=?', id)?.name ?? '';
 
   // 患者一覧（全期間）。q: 氏名の部分一致 / status: active|ended / lawyer: 1|0
-  route('GET', '/api/cases', ({ user, query }) => {
+  route('GET', '/api/patients', ({ user, query }) => {
     requireAuth(user);
     const clinics = query.clinic_id ? [clinicOf(user, query.clinic_id)] : scopedClinics(user);
     if (!clinics.length) return [];
     const ids = clinics.map((c) => c.id), ph = ids.map(() => '?').join(',');
     const k = keyIds();
-    const byCase = {};
-    for (const r of all(`SELECT r.case_id, r.ym, r.vals FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id IN (${ph}) ORDER BY r.ym`, ...ids)) {
-      (byCase[r.case_id] ||= []).push({ ym: r.ym, vals: JSON.parse(r.vals) });
+    const byPatient = {};
+    for (const r of all(`SELECT r.patient_id, r.ym, r.vals FROM records r JOIN patients c ON c.id=r.patient_id WHERE c.clinic_id IN (${ph}) ORDER BY r.ym`, ...ids)) {
+      (byPatient[r.patient_id] ||= []).push({ ym: r.ym, vals: JSON.parse(r.vals) });
     }
     const q = String(query.q || '').trim().toLowerCase();
     const out = [];
-    for (const c of all(`SELECT c.*, p.name, p.birth, p.seq FROM cases c JOIN patients p ON p.id=c.patient_id WHERE c.clinic_id IN (${ph}) ORDER BY p.seq, c.case_no`, ...ids)) {
-      const recs = byCase[c.id] || [];
+    for (const c of all(`SELECT c.*, p.name, p.birth, p.seq FROM patients c JOIN persons p ON p.id=c.person_id WHERE c.clinic_id IN (${ph}) ORDER BY p.seq, c.accident_no`, ...ids)) {
+      const recs = byPatient[c.id] || [];
       const last = recs.at(-1);
       const row = {
-        case_id: c.id, code: `C${c.company_id}-${String(c.seq).padStart(4, '0')}-${c.case_no}`,
+        patient_id: c.id, code: `C${c.company_id}-${String(c.seq).padStart(4, '0')}-${c.accident_no}`,
         clinic_id: c.clinic_id, clinic_name: clinics.find((x) => x.id === c.clinic_id).name,
         name: c.name, birth: c.birth, accident_date: c.accident_date, first_visit: c.first_visit,
         status: c.ended_month ? 'ended' : 'active', ended_month: c.ended_month,
@@ -302,16 +302,16 @@ export function createApp({ db, devLogin = true }) {
   });
 
   // 1患者の月別の経過
-  route('GET', '/api/cases/:id/history', ({ user, params }) => {
+  route('GET', '/api/patients/:id/history', ({ user, params }) => {
     requireAuth(user);
-    const c = get('SELECT c.*, p.name, p.birth FROM cases c JOIN patients p ON p.id=c.patient_id WHERE c.id=?', Number(params.id));
+    const c = get('SELECT c.*, p.name, p.birth FROM patients c JOIN persons p ON p.id=c.person_id WHERE c.id=?', Number(params.id));
     if (!c) throw notFound();
     clinicOf(user, c.clinic_id);
     const items = enabledItems(c.company_id);
     return {
-      case: { case_id: c.id, name: c.name, birth: c.birth, accident_date: c.accident_date, first_visit: c.first_visit },
+      patient: { patient_id: c.id, name: c.name, birth: c.birth, accident_date: c.accident_date, first_visit: c.first_visit },
       items,
-      rows: all('SELECT ym, vals, state FROM records WHERE case_id=? ORDER BY ym', c.id)
+      rows: all('SELECT ym, vals, state FROM records WHERE patient_id=? ORDER BY ym', c.id)
         .map((r) => ({ ym: r.ym, state: r.state, vals: Object.fromEntries(items.map((i) => [i.id, Number(JSON.parse(r.vals)[i.id] || 0)])) })),
     };
   });
@@ -327,12 +327,12 @@ export function createApp({ db, devLogin = true }) {
       rows: scopedClinics(user).map((cl) => {
         carryOver(cl.id, ym);
         const items = enabledItems(cl.company_id);
-        const rows = all('SELECT r.vals, r.state, c.first_month FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id=? AND r.ym=?', cl.id, ym);
+        const rows = all('SELECT r.vals, r.state, c.first_month FROM records r JOIN patients c ON c.id=r.patient_id WHERE c.clinic_id=? AND r.ym=?', cl.id, ym);
         const live = rows.filter((r) => r.state !== 'ended').map((r) => ({ ...r, vals: JSON.parse(r.vals) }));
         const total = (key) => { const it = items.find((i) => i.key === key); return it ? live.reduce((a, r) => a + Number(r.vals[it.id] || 0), 0) : null; };
         return {
           clinic_id: cl.id, clinic_name: cl.name, company_id: cl.company_id, company_name: coName(cl.company_id),
-          cases: live.length, new_cases: live.filter((r) => r.first_month === ym).length, ended: rows.length - live.length,
+          patients: live.length, new_patients: live.filter((r) => r.first_month === ym).length, ended: rows.length - live.length,
           dend: total('dend'), amount: total('amount'), parts: total('parts'), lawyer: total('lawyer'),
         };
       }),
