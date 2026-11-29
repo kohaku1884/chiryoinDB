@@ -6,6 +6,18 @@ const yen = (n) => Number(n).toLocaleString('ja-JP');
 const curYm = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 const shiftYm = (ym, d) => { const [y, m] = ym.split('-').map(Number); const t = new Date(y, m - 1 + d, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; };
 
+// 年月は年・月の2つの選択肢、日付は「2026-11-03」形式の文字入力にする
+// （スマホによってはブラウザ標準の月・日付ピッカーが空白で表示されるため）
+function monthSelect(id, ym) {
+  const [y, m] = ym.split('-').map(Number), cy = Number(curYm().slice(0, 4));
+  const ys = []; for (let v = cy - 4; v <= cy + 1; v++) ys.push(v);
+  if (!ys.includes(y)) ys.push(y);
+  return `<span class="ymsel" id="${id}"><select data-y aria-label="年">${ys.map((v) => `<option value="${v}" ${v === y ? 'selected' : ''}>${v}年</option>`).join('')}</select>`
+    + `<select data-m aria-label="月">${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${i + 1 === m ? 'selected' : ''}>${i + 1}月</option>`).join('')}</select></span>`;
+}
+const monthValue = (id) => { const el = document.getElementById(id); return `${el.querySelector('[data-y]').value}-${String(el.querySelector('[data-m]').value).padStart(2, '0')}`; };
+const dateInput = (attrs) => `<input type="text" inputmode="numeric" maxlength="10" placeholder="2026-11-03" pattern="\\d{4}-\\d{2}-\\d{2}" autocomplete="off" ${attrs}>`;
+
 async function api(method, url, body) {
   if (globalThis.__localApi) return globalThis.__localApi.call(method, url, body); // 体験版（ブラウザ内で完結）
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -85,14 +97,14 @@ function renderSheet() {
     <div class="bar">
       <select id="clinic">${S.clinics.map((c) => `<option value="${c.id}" ${c.id === S.clinicId ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
       <button class="ghost" id="prev">◀</button>
-      <input type="month" id="ym" value="${esc(S.ym)}" max="${shiftYm(curYm(), 1)}">
+      ${monthSelect('ym', S.ym)}
       <button class="ghost" id="next">▶</button>
     </div>
     <div class="err" id="err">${esc(S.error)}</div>
     ${S.info ? `<div class="note">${esc(S.info)}</div>` : ''}
     ${sh ? sheetHtml(sh) : ''}`;
   document.getElementById('clinic').onchange = (e) => { S.clinicId = Number(e.target.value); loadSheet(); };
-  document.getElementById('ym').onchange = (e) => { if (e.target.value) { S.ym = e.target.value; loadSheet(); } };
+  document.getElementById('ym').onchange = () => { S.ym = monthValue('ym'); loadSheet(); };
   document.getElementById('prev').onclick = () => { S.ym = shiftYm(S.ym, -1); loadSheet(); };
   document.getElementById('next').onclick = () => { S.ym = shiftYm(S.ym, 1); loadSheet(); };
   if (!sh) return;
@@ -129,7 +141,7 @@ function sheetHtml(sh) {
   const row = (r, existing) => {
     const ended = r.state === 'ended';
     const ro = ended || sh.locked; // 終了済み・ロック中は入力不可
-    const date = (field, v) => ro ? `<td>${esc(v)}</td>` : `<td><input type="date" data-patient="${r.patient_id}" data-field="${field}" value="${esc(v)}"></td>`;
+    const date = (field, v) => ro ? `<td>${esc(v)}</td>` : `<td>${dateInput(`data-patient="${r.patient_id}" data-field="${field}" value="${esc(v)}" aria-label="${field === 'accident_date' ? '事故日' : '初診日'}"`)}</td>`;
     const cell = (i) => {
       const v = r.vals[i.id], at = `data-rec="${r.record_id}" data-item="${i.id}"`;
       if (i.type === 'check') return `<td class="chk"><input type="checkbox" ${at} ${v ? 'checked' : ''} ${ro ? 'disabled' : ''} aria-label="${esc(i.label)}"></td>`;
@@ -156,9 +168,9 @@ function sheetHtml(sh) {
       ${sh.new.length ? `<table><thead><tr>${head}</tr></thead><tbody>${sh.new.map((r) => row(r, false)).join('')}${sumRow('小計', sh.totals.new, '')}</tbody></table>` : '<div class="empty">新規の患者はありません</div>'}
       ${sh.locked ? '' : `<form id="add" class="inline-form">
         <input name="name" placeholder="氏名" aria-label="氏名" required maxlength="50">
-        <label class="f">生年月日<input name="birth" type="date" required></label>
-        <label class="f">事故日<input name="accident_date" type="date" required></label>
-        <label class="f">初診日<input name="first_visit" type="date" required></label>
+        <label class="f">生年月日${dateInput('name="birth" required')}</label>
+        <label class="f">事故日${dateInput('name="accident_date" required')}</label>
+        <label class="f">初診日${dateInput('name="first_visit" required')}</label>
         <button class="btn">患者を追加</button></form>
       <p class="sub">同じ氏名・生年月日の患者がいる場合は同一人物として、その人の新しい事故として追加されます。</p>`}
     </section>
@@ -244,7 +256,7 @@ function renderSummary() {
   }
   if (groups.length > 1) body += line('全社合計', total(sm.rows), 'sum');
   main.innerHTML = `
-    <div class="bar"><button class="ghost" id="sm-prev">◀</button><input type="month" id="sm-ym" value="${esc(sm.ym)}" max="${shiftYm(curYm(), 1)}"><button class="ghost" id="sm-next">▶</button></div>
+    <div class="bar"><button class="ghost" id="sm-prev">◀</button>${monthSelect('sm-ym', sm.ym)}<button class="ghost" id="sm-next">▶</button></div>
     <div class="err" id="err"></div>
     <section class="card"><h2>月別集計</h2><p class="sub">終了した患者は含みません。通院日数は「末日」時点の合計です。</p>
       <table><thead><tr><th>会社</th><th>院</th><th class="num">患者数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
@@ -252,7 +264,7 @@ function renderSummary() {
   const go = async (ym) => { try { await loadSummary(ym); renderSummary(); } catch (e) { document.getElementById('err').textContent = e.message; } };
   document.getElementById('sm-prev').onclick = () => go(shiftYm(sm.ym, -1));
   document.getElementById('sm-next').onclick = () => go(shiftYm(sm.ym, 1));
-  document.getElementById('sm-ym').onchange = (e) => e.target.value && go(e.target.value);
+  document.getElementById('sm-ym').onchange = () => go(monthValue('sm-ym'));
 }
 
 // ---------------- 管理 ----------------
