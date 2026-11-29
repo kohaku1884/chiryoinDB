@@ -7,6 +7,7 @@ const curYm = () => { const d = new Date(); return `${d.getFullYear()}-${String(
 const shiftYm = (ym, d) => { const [y, m] = ym.split('-').map(Number); const t = new Date(y, m - 1 + d, 1); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}`; };
 
 async function api(method, url, body) {
+  if (globalThis.__localApi) return globalThis.__localApi.call(method, url, body); // 体験版（ブラウザ内で完結）
   const res = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) { const e = new Error(data.error || `エラー (${res.status})`); e.status = res.status; throw e; }
@@ -28,7 +29,7 @@ async function renderLogin() {
   try { users = await api('GET', '/api/dev-users'); } catch { /* 本番では無効 */ }
   $app.innerHTML = `<div class="login section card">
     <h2>患者管理シート</h2>
-    <p class="sub">開発用ログイン（本番では「Googleでログイン」に置き換わります）</p>
+    <p class="sub">役割を選んで試せます（本番では「Googleでログイン」になります）</p>
     ${users.map((u) => `<button class="ghost" data-email="${esc(u.email)}"><b>${esc(u.name)}</b><br><span class="sub">${esc(u.email)} ／ ${ROLE[u.role]}</span></button>`).join('')}
     <div class="err" id="err"></div></div>`;
   $app.querySelectorAll('[data-email]').forEach((b) => b.onclick = async () => {
@@ -52,6 +53,7 @@ function render() {
   const canManage = S.me.role !== 'clinic_staff';
   $app.innerHTML = `
     <header><h1>患者管理シート</h1>
+      ${globalThis.__localApi ? '<span class="tag pending" title="このブラウザの中だけで動いています">体験版</span><button class="ghost" id="reset">サンプルに戻す</button>' : ''}
       <span class="who">${esc(S.me.name)}（${ROLE[S.me.role]}）</span>
       <button class="ghost" id="logout">ログアウト</button></header>
     <nav><button data-tab="sheet" class="${S.tab === 'sheet' ? 'on' : ''}">月次シート</button>
@@ -59,6 +61,8 @@ function render() {
       <button data-tab="summary" class="${S.tab === 'summary' ? 'on' : ''}">集計</button>
       ${canManage ? `<button data-tab="manage" class="${S.tab === 'manage' ? 'on' : ''}">管理</button>` : ''}</nav>
     <main id="main"></main>`;
+  const reset = document.getElementById('reset');
+  if (reset) reset.onclick = async () => { globalThis.__localApi.reset(); S.sheet = null; S.cl.history = null; S.cl.list = null; await boot(); };
   document.getElementById('logout').onclick = async () => { await api('POST', '/api/logout'); S.me = null; renderLogin(); };
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = async () => {
     S.tab = b.dataset.tab;

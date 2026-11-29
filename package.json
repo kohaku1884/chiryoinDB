@@ -6,7 +6,11 @@
   "description": "整骨院 患者管理シート プロトタイプ",
   "scripts": {
     "start": "node server.js",
-    "test": "node test.js"
+    "test": "node test.js",
+    "test:local": "node artifact/test-local.js",
+    "build:demo": "node artifact/build.mjs"
   },
-  "engines": { "node": ">=22.13" }
+  "engines": {
+    "node": ">=22.13"
+  }
 }
