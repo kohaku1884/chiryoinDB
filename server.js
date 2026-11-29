@@ -263,6 +263,82 @@ export function createApp({ db, devLogin = true }) {
     return { ok: true };
   });
 
+  // ---- 案件一覧・経過・集計 ----
+  const keyIds = () => Object.fromEntries(all('SELECT id,key FROM items WHERE key IS NOT NULL').map((i) => [i.key, i.id]));
+  const coName = (id) => get('SELECT name FROM companies WHERE id=?', id)?.name ?? '';
+
+  // 案件一覧（全期間）。q: 氏名の部分一致 / status: active|ended / lawyer: 1|0
+  route('GET', '/api/cases', ({ user, query }) => {
+    requireAuth(user);
+    const clinics = query.clinic_id ? [clinicOf(user, query.clinic_id)] : scopedClinics(user);
+    if (!clinics.length) return [];
+    const ids = clinics.map((c) => c.id), ph = ids.map(() => '?').join(',');
+    const k = keyIds();
+    const byCase = {};
+    for (const r of all(`SELECT r.case_id, r.ym, r.vals FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id IN (${ph}) ORDER BY r.ym`, ...ids)) {
+      (byCase[r.case_id] ||= []).push({ ym: r.ym, vals: JSON.parse(r.vals) });
+    }
+    const q = String(query.q || '').trim().toLowerCase();
+    const out = [];
+    for (const c of all(`SELECT c.*, p.name, p.birth, p.seq FROM cases c JOIN patients p ON p.id=c.patient_id WHERE c.clinic_id IN (${ph}) ORDER BY p.seq, c.case_no`, ...ids)) {
+      const recs = byCase[c.id] || [];
+      const last = recs.at(-1);
+      const row = {
+        case_id: c.id, code: `C${c.company_id}-${String(c.seq).padStart(4, '0')}-${c.case_no}`,
+        clinic_id: c.clinic_id, clinic_name: clinics.find((x) => x.id === c.clinic_id).name,
+        name: c.name, birth: c.birth, accident_date: c.accident_date, first_visit: c.first_visit,
+        status: c.ended_month ? 'ended' : 'active', ended_month: c.ended_month,
+        lawyer: last && Number(last.vals[k.lawyer]) ? 1 : 0,
+        cum_days: recs.reduce((a, r) => a + Number(r.vals[k.dend] || 0), 0),
+        cum_amount: recs.reduce((a, r) => a + Number(r.vals[k.amount] || 0), 0),
+        last_ym: last?.ym ?? null, months: recs.length,
+      };
+      if (q && !row.name.toLowerCase().includes(q)) continue;
+      if (query.status && row.status !== query.status) continue;
+      if (query.lawyer !== undefined && query.lawyer !== '' && String(row.lawyer) !== query.lawyer) continue;
+      out.push(row);
+    }
+    return out;
+  });
+
+  // 1案件の月別の経過
+  route('GET', '/api/cases/:id/history', ({ user, params }) => {
+    requireAuth(user);
+    const c = get('SELECT c.*, p.name, p.birth FROM cases c JOIN patients p ON p.id=c.patient_id WHERE c.id=?', Number(params.id));
+    if (!c) throw notFound();
+    clinicOf(user, c.clinic_id);
+    const items = enabledItems(c.company_id);
+    return {
+      case: { case_id: c.id, name: c.name, birth: c.birth, accident_date: c.accident_date, first_visit: c.first_visit },
+      items,
+      rows: all('SELECT ym, vals, state FROM records WHERE case_id=? ORDER BY ym', c.id)
+        .map((r) => ({ ym: r.ym, state: r.state, vals: Object.fromEntries(items.map((i) => [i.id, Number(JSON.parse(r.vals)[i.id] || 0)])) })),
+    };
+  });
+
+  // 月別の集計（院ごと。権限の範囲だけ）。使っていない項目は null
+  route('GET', '/api/summary', ({ user, query }) => {
+    requireAuth(user);
+    const ym = query.ym;
+    if (!ymRe.test(ym || '')) throw bad('年月の形式が不正です');
+    if (ym > nextYm(curYm())) throw bad('翌月より先は集計できません');
+    return tx(() => ({
+      ym,
+      rows: scopedClinics(user).map((cl) => {
+        carryOver(cl.id, ym);
+        const items = enabledItems(cl.company_id);
+        const rows = all('SELECT r.vals, r.state, c.first_month FROM records r JOIN cases c ON c.id=r.case_id WHERE c.clinic_id=? AND r.ym=?', cl.id, ym);
+        const live = rows.filter((r) => r.state !== 'ended').map((r) => ({ ...r, vals: JSON.parse(r.vals) }));
+        const total = (key) => { const it = items.find((i) => i.key === key); return it ? live.reduce((a, r) => a + Number(r.vals[it.id] || 0), 0) : null; };
+        return {
+          clinic_id: cl.id, clinic_name: cl.name, company_id: cl.company_id, company_name: coName(cl.company_id),
+          cases: live.length, new_cases: live.filter((r) => r.first_month === ym).length, ended: rows.length - live.length,
+          dend: total('dend'), amount: total('amount'), parts: total('parts'), lawyer: total('lawyer'),
+        };
+      }),
+    }));
+  });
+
   // 運営(自社)のみ: 過去月のロック解除 / 再ロック
   route('POST', '/api/lock', ({ user, body }) => {
     if (requireAuth(user).role !== 'admin') throw forbidden();

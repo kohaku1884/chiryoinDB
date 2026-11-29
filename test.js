@@ -198,3 +198,51 @@ test('2か月経過でロック、解除は運営のみ', async () => {
   assert.equal((await ad('POST', '/api/lock', { clinic_id: 1, ym: OLD, locked: true })).status, 200);
   assert.equal((await put(a1, rid, 'amount', 2)).status, 423);
 });
+
+test('案件一覧: 検索・絞り込み・累計・権限', async () => {
+  const c = await client('a2@example.com'); // A2院（clinic 2）
+  await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 一郎', birth: '1960-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
+  await c('POST', '/api/cases', newCase(2, PREV, { name: '一覧 二郎', birth: '1961-03-03', accident_date: `${PREV}-02`, first_visit: `${PREV}-04` }));
+  const ids = (await sheet(c, 2, PREV)).new;
+  const r1 = ids.find((r) => r.name === '一覧 一郎').record_id;
+  await put(c, r1, 'dend', 10); await put(c, r1, 'amount', 50000); await put(c, r1, 'lawyer', true);
+  const cur = (await sheet(c, 2, CUR)).existing.find((r) => r.name === '一覧 一郎');
+  await put(c, cur.record_id, 'dend', 6); await put(c, cur.record_id, 'amount', 30000);
+  const two = (await sheet(c, 2, CUR)).existing.find((r) => r.name === '一覧 二郎');
+  await c('POST', `/api/records/${two.record_id}/state`, { state: 'ended' });
+
+  const all = (await c('GET', '/api/cases')).data;
+  const one = all.find((r) => r.name === '一覧 一郎');
+  assert.deepEqual([one.cum_days, one.cum_amount, one.lawyer, one.status], [16, 80000, 1, 'active']);
+  assert.equal(all.find((r) => r.name === '一覧 二郎').status, 'ended');
+  assert.deepEqual((await c('GET', '/api/cases?q=' + encodeURIComponent('一郎'))).data.map((r) => r.name), ['一覧 一郎']);
+  assert.ok((await c('GET', '/api/cases?status=ended')).data.every((r) => r.status === 'ended'));
+  assert.ok((await c('GET', '/api/cases?lawyer=1')).data.every((r) => r.lawyer === 1));
+  // 経過
+  const h = (await c('GET', `/api/cases/${one.case_id}/history`)).data;
+  assert.deepEqual(h.rows.map((r) => r.ym), [PREV, CUR]);
+  // 権限: 院担当者は自院のみ。他院・他社の案件は見えない
+  assert.ok(all.every((r) => r.clinic_id === 2));
+  assert.equal((await c('GET', '/api/cases?clinic_id=1')).status, 403);
+  const b1 = await client('b1@example.com');
+  assert.equal((await b1('GET', `/api/cases/${one.case_id}/history`)).status, 403);
+  assert.ok((await b1('GET', '/api/cases')).data.every((r) => r.clinic_id === 3));
+  // 会社管理者は自社の全院
+  const aa = await client('a-admin@example.com');
+  assert.ok(new Set((await aa('GET', '/api/cases')).data.map((r) => r.clinic_id)).size >= 2);
+});
+
+test('集計: 権限の範囲だけ、終了を除く', async () => {
+  const c = await client('a2@example.com');
+  const sm = (await c('GET', `/api/summary?ym=${CUR}`)).data;
+  assert.equal(sm.rows.length, 1);
+  const r = sm.rows[0];
+  assert.deepEqual([r.clinic_name, r.cases, r.new_cases, r.ended], ['A2院', 1, 0, 1]); // 一郎のみ継続、二郎は終了
+  assert.deepEqual([r.dend, r.amount, r.lawyer], [6, 30000, 1]);
+  const ad = await client('admin@example.com');
+  assert.equal((await ad('GET', `/api/summary?ym=${CUR}`)).data.rows.length, db.prepare('SELECT COUNT(*) n FROM clinics').get().n);
+  const b1 = await client('b1@example.com');
+  assert.ok((await b1('GET', `/api/summary?ym=${CUR}`)).data.rows.every((x) => x.company_id === 2));
+  assert.equal((await c('GET', '/api/summary?ym=2099-01')).status, 400);
+  assert.equal((await (await client())('GET', `/api/summary?ym=${CUR}`)).status, 401);
+});

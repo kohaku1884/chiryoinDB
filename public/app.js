@@ -13,7 +13,7 @@ async function api(method, url, body) {
   return data;
 }
 
-const S = { me: null, tab: 'sheet', clinics: [], clinicId: null, ym: curYm(), sheet: null, manage: null, error: '' };
+const S = { me: null, tab: 'sheet', cl: { clinic: '', q: '', status: '', lawyer: '', list: null, history: null }, sm: null, clinics: [], clinicId: null, ym: curYm(), sheet: null, manage: null, error: '' };
 
 async function boot() {
   try { S.me = await api('GET', '/api/me'); } catch { S.me = null; }
@@ -55,15 +55,22 @@ function render() {
       <span class="who">${esc(S.me.name)}（${ROLE[S.me.role]}）</span>
       <button class="ghost" id="logout">ログアウト</button></header>
     <nav><button data-tab="sheet" class="${S.tab === 'sheet' ? 'on' : ''}">月次シート</button>
+      <button data-tab="cases" class="${S.tab === 'cases' ? 'on' : ''}">案件一覧</button>
+      <button data-tab="summary" class="${S.tab === 'summary' ? 'on' : ''}">集計</button>
       ${canManage ? `<button data-tab="manage" class="${S.tab === 'manage' ? 'on' : ''}">管理</button>` : ''}</nav>
     <main id="main"></main>`;
   document.getElementById('logout').onclick = async () => { await api('POST', '/api/logout'); S.me = null; renderLogin(); };
   $app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = async () => {
     S.tab = b.dataset.tab;
     if (S.tab === 'manage') S.manage = await api('GET', '/api/manage');
+    if (S.tab === 'cases') await loadCases();
+    if (S.tab === 'summary') await loadSummary();
     render();
   });
-  if (S.tab === 'manage') renderManage(); else renderSheet();
+  if (S.tab === 'manage') renderManage();
+  else if (S.tab === 'cases') renderCases();
+  else if (S.tab === 'summary') renderSummary();
+  else renderSheet();
 }
 
 // ---------------- 月次シート ----------------
@@ -158,6 +165,90 @@ function sheetHtml(sh) {
     </section>
     <section class="card"><h2>院合計</h2><table><thead><tr><th colspan="5"></th>${sh.items.map((i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`).join('')}${showCum ? '<th class="num">累計通院日数</th>' : ''}</tr></thead>
       <tbody>${sumRow('新規 + 既存（終了を除く）', sh.totals.all, '')}</tbody></table></section>`;
+}
+
+// ---------------- 案件一覧 ----------------
+async function loadCases() {
+  const c = S.cl;
+  const qs = new URLSearchParams({ q: c.q, status: c.status, lawyer: c.lawyer });
+  if (c.clinic) qs.set('clinic_id', c.clinic);
+  c.list = await api('GET', `/api/cases?${qs}`);
+}
+
+function renderCases() {
+  const c = S.cl, main = document.getElementById('main');
+  const multi = S.clinics.length > 1;
+  main.innerHTML = `
+    <form class="bar" id="cl-filter">
+      ${multi ? `<select name="clinic"><option value="">すべての院</option>${S.clinics.map((x) => `<option value="${x.id}" ${String(x.id) === String(c.clinic) ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>` : ''}
+      <input name="q" value="${esc(c.q)}" placeholder="氏名で検索" aria-label="氏名で検索">
+      <select name="status"><option value="">すべての状態</option><option value="active" ${c.status === 'active' ? 'selected' : ''}>通院中</option><option value="ended" ${c.status === 'ended' ? 'selected' : ''}>終了</option></select>
+      <select name="lawyer"><option value="">弁護士紹介：すべて</option><option value="1" ${c.lawyer === '1' ? 'selected' : ''}>紹介済み</option><option value="0" ${c.lawyer === '0' ? 'selected' : ''}>未紹介</option></select>
+      <button class="btn">絞り込む</button>
+    </form>
+    <div class="err" id="err"></div>
+    <section class="card"><h2>案件一覧</h2><p class="sub">${c.list.length} 件。累計は、これまでの全期間の合計です。</p>
+      ${c.list.length ? `<table><thead><tr><th>ID</th><th>氏名</th>${multi ? '<th>院</th>' : ''}<th>事故日</th><th>初診日</th><th>状態</th><th class="chk">弁護士紹介</th><th class="num">累計通院日数</th><th class="num">累計請求金額</th><th>最終入力月</th><th></th></tr></thead><tbody>
+      ${c.list.map((r) => `<tr><td>${esc(r.code)}</td><td>${esc(r.name)}</td>${multi ? `<td>${esc(r.clinic_name)}</td>` : ''}<td>${esc(r.accident_date)}</td><td>${esc(r.first_visit)}</td>
+        <td><span class="tag ${r.status === 'ended' ? 'ended' : 'confirmed'}">${r.status === 'ended' ? `終了（${esc(r.ended_month)}）` : '通院中'}</span></td>
+        <td class="chk">${r.lawyer ? '✓' : '−'}</td><td class="num">${r.cum_days}</td><td class="num">${yen(r.cum_amount)}</td><td>${esc(r.last_ym ?? '')}</td>
+        <td><button class="ghost" data-hist="${r.case_id}">経過を見る</button></td></tr>`).join('')}</tbody></table>` : '<div class="empty">該当する案件はありません</div>'}
+    </section>
+    <div id="hist"></div>`;
+  const f = document.getElementById('cl-filter');
+  f.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const d = Object.fromEntries(new FormData(f));
+    Object.assign(c, { clinic: d.clinic ?? '', q: d.q, status: d.status, lawyer: d.lawyer, history: null });
+    try { await loadCases(); renderCases(); } catch (e) { document.getElementById('err').textContent = e.message; }
+  };
+  main.querySelectorAll('[data-hist]').forEach((b) => b.onclick = async () => {
+    try { c.history = await api('GET', `/api/cases/${b.dataset.hist}/history`); renderHistory(); } catch (e) { document.getElementById('err').textContent = e.message; }
+  });
+  if (c.history) renderHistory();
+}
+
+function renderHistory() {
+  const h = S.cl.history;
+  const th = (i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`;
+  document.getElementById('hist').innerHTML = `<section class="card"><h2>${esc(h.case.name)}　月別の経過</h2>
+    <p class="sub">事故日 ${esc(h.case.accident_date)} ／ 初診日 ${esc(h.case.first_visit)}</p>
+    <table><thead><tr><th>月</th>${h.items.map(th).join('')}<th>状態</th></tr></thead><tbody>
+    ${h.rows.map((r) => `<tr><td>${esc(r.ym)}</td>${h.items.map((i) => `<td class="${i.type === 'check' ? 'chk' : 'num'}">${i.type === 'check' ? (r.vals[i.id] ? '✓' : '−') : yen(r.vals[i.id])}</td>`).join('')}
+      <td><span class="tag ${r.state}">${{ pending: '未確認', confirmed: '継続', ended: '終了' }[r.state]}</span></td></tr>`).join('')}</tbody></table></section>`;
+  document.getElementById('hist').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+// ---------------- 集計 ----------------
+async function loadSummary(ym = S.sm?.ym ?? curYm()) {
+  S.sm = await api('GET', `/api/summary?ym=${ym}`);
+}
+
+function renderSummary() {
+  const sm = S.sm, main = document.getElementById('main');
+  const num = (v) => (v == null ? '−' : yen(v));
+  const add = (a, b) => (a == null && b == null ? null : (a ?? 0) + (b ?? 0));
+  const FIELDS = ['cases', 'new_cases', 'ended', 'dend', 'amount', 'parts', 'lawyer'];
+  const total = (rows) => rows.reduce((t, r) => { for (const f of FIELDS) t[f] = add(t[f], r[f]); return t; }, {});
+  const line = (label, r, cls = '', company = '') => `<tr class="${cls}"><td>${esc(company)}</td><td>${esc(label)}</td><td class="num">${num(r.cases)}</td><td class="num">${num(r.new_cases)}</td><td class="num">${num(r.ended)}</td>
+    <td class="num">${num(r.dend)}</td><td class="num">${num(r.amount)}</td><td class="num">${num(r.parts)}</td><td class="num">${r.lawyer == null ? '−' : `${r.lawyer}件（${r.cases ? Math.round((r.lawyer / r.cases) * 100) : 0}%）`}</td></tr>`;
+  const groups = [...new Set(sm.rows.map((r) => r.company_id))].map((id) => sm.rows.filter((r) => r.company_id === id));
+  let body = '';
+  for (const g of groups) {
+    for (const r of g) body += line(r.clinic_name, r, '', r.company_name);
+    if (g.length > 1) body += line('小計', total(g), 'sum', g[0].company_name);
+  }
+  if (groups.length > 1) body += line('全社合計', total(sm.rows), 'sum');
+  main.innerHTML = `
+    <div class="bar"><button class="ghost" id="sm-prev">◀</button><input type="month" id="sm-ym" value="${esc(sm.ym)}" max="${shiftYm(curYm(), 1)}"><button class="ghost" id="sm-next">▶</button></div>
+    <div class="err" id="err"></div>
+    <section class="card"><h2>月別集計</h2><p class="sub">終了した案件は含みません。通院日数は「末日」時点の合計です。</p>
+      <table><thead><tr><th>会社</th><th>院</th><th class="num">案件数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
+      <tbody>${body}</tbody></table></section>`;
+  const go = async (ym) => { try { await loadSummary(ym); renderSummary(); } catch (e) { document.getElementById('err').textContent = e.message; } };
+  document.getElementById('sm-prev').onclick = () => go(shiftYm(sm.ym, -1));
+  document.getElementById('sm-next').onclick = () => go(shiftYm(sm.ym, 1));
+  document.getElementById('sm-ym').onchange = (e) => e.target.value && go(e.target.value);
 }
 
 // ---------------- 管理 ----------------
