@@ -45,7 +45,13 @@ export function openDb(file = process.env.DB_FILE || 'data.db') {
     CREATE TABLE IF NOT EXISTS records(
       id INTEGER PRIMARY KEY, patient_id INTEGER NOT NULL REFERENCES patients(id),
       ym TEXT NOT NULL, vals TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'pending',
+      note TEXT NOT NULL DEFAULT '',  -- 未入力がある理由（協議中など）。記載があれば締めの入力チェックを免除
       UNIQUE(patient_id, ym));
+    -- 院×月の締め。note は患者が0名の月の事情
+    CREATE TABLE IF NOT EXISTS month_closes(
+      clinic_id INTEGER NOT NULL REFERENCES clinics(id), ym TEXT NOT NULL,
+      closed_by TEXT NOT NULL, closed_at TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(clinic_id, ym));
     -- 運営が解除した過去月（行があればロックされない）
     CREATE TABLE IF NOT EXISTS month_unlocks(
       clinic_id INTEGER NOT NULL REFERENCES clinics(id), ym TEXT NOT NULL,

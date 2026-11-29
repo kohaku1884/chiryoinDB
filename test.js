@@ -246,3 +246,90 @@ test('集計: 権限の範囲だけ、終了を除く', async () => {
   assert.equal((await c('GET', '/api/summary?ym=2099-01')).status, 400);
   assert.equal((await (await client())('GET', `/api/summary?ym=${CUR}`)).status, 401);
 });
+
+// ---- 締め ----
+const closeBody = (clinic, ym, note) => ({ clinic_id: clinic, ym, ...(note !== undefined ? { note } : {}) });
+const fillAll = async (c, rid) => { for (const [k, v] of [['d10', 3], ['d15', 5], ['d20', 8], ['dend', 11], ['amount', 100000], ['parts', 2]]) assert.equal((await put(c, rid, k, v)).status, 200); };
+
+test('締め: 未入力は missing に出る。0 は入力済み、消すと未入力に戻る。チェック項目は対象外', async () => {
+  const c = await client('a-admin@example.com');
+  await c('POST', '/api/patients', newPatient(1, PREV, { name: '締め 一', birth: '1950-01-01' }));
+  let row = (await sheet(c, 1, PREV)).new.find((r) => r.name === '締め 一');
+  assert.deepEqual(row.missing.sort(), ['d10', 'd15', 'd20', 'dend', 'amount', 'parts'].map(itemId).sort());
+  await put(c, row.record_id, 'd10', 0);
+  row = (await sheet(c, 1, PREV)).new.find((r) => r.name === '締め 一');
+  assert.ok(!row.missing.includes(itemId('d10'))); // 0日も入力済み
+  assert.ok(!row.missing.includes(itemId('lawyer')));
+  await put(c, row.record_id, 'd10', '');
+  row = (await sheet(c, 1, PREV)).new.find((r) => r.name === '締め 一');
+  assert.ok(row.missing.includes(itemId('d10')));
+});
+
+test('締め: 当月は締められない。未入力があると締められず、事情を書けば締められる。締め後は編集不可', async () => {
+  const c = await client('a2@example.com'); // A2院 (clinic 2)
+  const M = ymOf(-2);
+  assert.equal((await c('POST', '/api/closes', closeBody(2, CUR))).status, 400); // 当月
+  await c('POST', '/api/patients', newPatient(2, M, { name: '締め 二', birth: '1951-01-01', accident_date: `${M}-01`, first_visit: `${M}-02` }));
+  const rid = (await sheet(c, 2, M)).new.find((r) => r.name === '締め 二').record_id;
+  let r = await c('POST', '/api/closes', closeBody(2, M));
+  assert.equal(r.status, 400); assert.match(r.data.error, /未入力のある患者が1名/);
+  await c('PUT', `/api/records/${rid}/note`, { note: '   ' }); // 空白だけは事情にならない
+  assert.equal((await c('POST', '/api/closes', closeBody(2, M))).status, 400);
+  assert.equal((await c('PUT', `/api/records/${rid}/note`, { note: 'x'.repeat(201) })).status, 400);
+  assert.equal((await c('PUT', `/api/records/${rid}/note`, { note: '請求金額・部位数は保険会社と協議中' })).status, 200);
+  const s1 = await sheet(c, 2, M);
+  assert.deepEqual([s1.check.missing_rows, s1.check.excused_rows, s1.check.pending], [0, 1, 0]);
+  assert.equal((await c('POST', '/api/closes', closeBody(2, M))).status, 200);
+  // 締め後
+  const s2 = await sheet(c, 2, M);
+  assert.equal(s2.close.closed_by, 'A2院 担当');
+  assert.equal((await put(c, rid, 'dend', 5)).status, 423);
+  assert.equal((await c('PUT', `/api/records/${rid}/note`, { note: 'y' })).status, 423);
+  assert.equal((await c('POST', `/api/records/${rid}/state`, { state: 'ended' })).status, 423);
+  assert.equal((await c('POST', '/api/patients', newPatient(2, M, { name: '遅れて追加' }))).status, 423);
+  assert.equal((await c('POST', '/api/closes', closeBody(2, M))).status, 409); // 二重に締められない
+  // 解除は運営のみ。解除すると編集できる
+  assert.equal((await c('POST', '/api/closes/reopen', closeBody(2, M))).status, 403);
+  const aa = await client('a-admin@example.com');
+  assert.equal((await aa('POST', '/api/closes/reopen', closeBody(2, M))).status, 403);
+  const ad = await client('admin@example.com');
+  assert.equal((await ad('POST', '/api/closes/reopen', closeBody(2, M))).status, 200);
+  assert.equal((await put(c, rid, 'dend', 5)).status, 200);
+  assert.equal((await sheet(c, 2, M)).close, null);
+});
+
+test('締め: 全項目を入力すれば事情なしで締められる。未確認の既存患者がいると締められない', async () => {
+  const c = await client('b1@example.com');
+  const M = ymOf(-2);
+  await c('POST', '/api/patients', newPatient(3, M, { name: '全部入力', birth: '1952-01-01', accident_date: `${M}-01`, first_visit: `${M}-02` }));
+  const rid = (await sheet(c, 3, M)).new.find((r) => r.name === '全部入力').record_id;
+  // B社は請求部位数をオフにしている（別テスト）ので、有効な項目だけ入力する
+  const vals = { d10: 3, d15: 5, d20: 8, dend: 11, amount: 100000, parts: 2 };
+  for (const it of (await sheet(c, 3, M)).items.filter((i) => i.type === 'number')) assert.equal((await c('PUT', `/api/records/${rid}`, { vals: { [it.id]: vals[it.key] ?? 1 } })).status, 200); // 追加項目も含め全部入力
+  // 翌月に引き継がれる既存患者（未確認）
+  const N = ymOf(-1);
+  const sn = await sheet(c, 3, N);
+  assert.ok(sn.existing.some((r) => r.name === '全部入力' && r.state === 'pending'));
+  assert.equal((await c('POST', '/api/closes', closeBody(3, N))).status, 400); // N月は未確認・未入力あり
+  assert.equal((await c('POST', '/api/closes', closeBody(3, M))).status, 200); // M月は入力済みで事情なし
+  assert.equal((await sheet(c, 3, M)).close.note, '');
+});
+
+test('締め: 患者0名の月は事情が必要', async () => {
+  const c = await client('a2@example.com');
+  const Z = ymOf(-3); // A2院 clinic 2 は Z 月に患者がいない
+  const s = await sheet(c, 2, Z);
+  assert.equal(s.check.zero, true);
+  let r = await c('POST', '/api/closes', closeBody(2, Z));
+  assert.equal(r.status, 400); assert.match(r.data.error, /患者が0名/);
+  assert.equal((await c('POST', '/api/closes', closeBody(2, Z, '院の改装で休診'))).status, 200);
+  assert.equal((await sheet(c, 2, Z)).close.note, '院の改装で休診');
+  // 集計に締め状況が出る
+  assert.equal((await c('GET', `/api/summary?ym=${Z}`)).data.rows[0].closed, true);
+});
+
+test('締め: 他院は締められない', async () => {
+  const b1 = await client('b1@example.com');
+  assert.equal((await b1('POST', '/api/closes', closeBody(1, ymOf(-2)))).status, 403);
+  assert.equal((await b1('PUT', '/api/records/1/note', { note: 'x' })).status, 403);
+});

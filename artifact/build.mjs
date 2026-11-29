@@ -8,8 +8,8 @@ const css = fs.readFileSync('public/style.css', 'utf8');
 const body = css.slice(css.indexOf('* { box-sizing')) // 色トークンは下で定義し直す
   .replace('button.btn { background: var(--accent); color: #fff;', 'button.btn { background: var(--accent); color: var(--on-accent);')
   .replace(/@media \(prefers-color-scheme: dark\) \{ button\.btn \{[^}]*\} \}\n/, '');
-const light = '--bg: #f5f6f8; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --accent: #0f766e; --accent-bg: #ccfbf1; --warn: #b45309; --warn-bg: #fef3c7; --danger: #b91c1c; --calc: #f3f4f6; --on-accent: #fff;';
-const dark = '--bg: #111827; --card: #1f2937; --text: #f3f4f6; --muted: #9ca3af; --line: #374151; --accent: #2dd4bf; --accent-bg: #134e4a; --warn: #fbbf24; --warn-bg: #451a03; --danger: #f87171; --calc: #273244; --on-accent: #042f2e; color-scheme: dark;';
+const light = '--bg: #f5f6f8; --card: #fff; --text: #1f2937; --muted: #6b7280; --line: #e5e7eb; --accent: #0f766e; --accent-bg: #ccfbf1; --warn: #b45309; --warn-bg: #fef3c7; --danger: #b91c1c; --calc: #f3f4f6; --miss: #fde8e8; --miss-line: #f0b3b3; --on-accent: #fff;';
+const dark = '--bg: #111827; --card: #1f2937; --text: #f3f4f6; --muted: #9ca3af; --line: #374151; --accent: #2dd4bf; --accent-bg: #134e4a; --warn: #fbbf24; --warn-bg: #451a03; --danger: #f87171; --calc: #273244; --miss: #4a2323; --miss-line: #7d3a3a; --on-accent: #042f2e; color-scheme: dark;';
 const styles = `:root { ${light} }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${dark} } }
 :root[data-theme="dark"] { ${dark} }

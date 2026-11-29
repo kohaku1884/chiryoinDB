@@ -115,6 +115,19 @@ function renderSheet() {
     const value = inp.type === 'checkbox' ? inp.checked : inp.value;
     try { await api('PUT', `/api/records/${inp.dataset.rec}`, { vals: { [inp.dataset.item]: value } }); await loadSheet(); } catch (e) { fail(e); await loadSheet(e.message); }
   });
+  main.querySelectorAll('input[data-note]').forEach((inp) => inp.onchange = async () => {
+    try { await api('PUT', `/api/records/${inp.dataset.note}/note`, { note: inp.value }); await loadSheet(); } catch (e) { await loadSheet(e.message); }
+  });
+  const goto = document.getElementById('goto-miss');
+  if (goto) goto.onclick = () => main.querySelector('td.miss:not(.excused)')?.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+  const closeBtn = document.getElementById('close-btn');
+  if (closeBtn) closeBtn.onclick = async () => {
+    const zn = document.getElementById('zero-note');
+    if (zn && !zn.value.trim()) return fail(new Error('患者が0名の事情を記載してください'));
+    try { await api('POST', '/api/closes', { clinic_id: S.clinicId, ym: S.ym, note: zn ? zn.value : '' }); await loadSheet(null, `${S.ym} を締めました`); } catch (e) { fail(e); }
+  };
+  const reopen = document.getElementById('reopen');
+  if (reopen) reopen.onclick = async () => { try { await api('POST', '/api/closes/reopen', { clinic_id: S.clinicId, ym: S.ym }); await loadSheet(null, `${S.ym} の締めを解除しました`); } catch (e) { fail(e); } };
   main.querySelectorAll('input[data-patient]').forEach((inp) => inp.onchange = async () => {
     try { await api('PUT', `/api/patients/${inp.dataset.patient}`, { ym: S.ym, [inp.dataset.field]: inp.value }); await loadSheet(); } catch (e) { await loadSheet(e.message); }
   });
@@ -135,26 +148,54 @@ function renderSheet() {
   };
 }
 
+function closePanel(sh) {
+  const c = sh.check, admin = S.me.role === 'admin';
+  if (sh.close) {
+    const t = new Date(sh.close.closed_at).toLocaleString('ja-JP', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return `<section class="card close done"><h2>✓ ${esc(sh.ym)} は締め済みです</h2>
+      <p class="sub">${esc(t)}　${esc(sh.close.closed_by)}${sh.close.note ? `<br>患者が0名の事情：${esc(sh.close.note)}` : ''}</p>
+      ${admin ? '<button class="ghost" id="reopen">締めを解除（運営）</button>' : '<p class="sub">修正が必要な場合は運営にご連絡ください。</p>'}</section>`;
+  }
+  const li = (ok, text) => `<li class="${ok ? 'ok' : 'ng'}"><b>${ok ? '✓' : '✗'}</b> ${text}</li>`;
+  const list = [
+    li(c.can_close_now, c.can_close_now ? '月が終わっています' : '月がまだ終わっていません（締めは月が終わってから）'),
+    li(!c.pending, c.pending ? `継続か終了が未確認の患者が ${c.pending} 名います` : '未確認の患者はいません'),
+    li(!c.missing_rows, c.missing_rows ? `未入力のある患者が ${c.missing_rows} 名います（赤い欄を入力するか、右端に事情を記載）` : `未入力はありません${c.excused_rows ? `（事情を記載済み ${c.excused_rows} 名）` : ''}`)
+      + (c.missing_rows ? `<ul class="who">${[...sh.new, ...sh.existing].filter((r) => r.missing.length && !r.note.trim()).map((r) => `<li>${esc(r.name)}：${r.missing.map((id) => esc(sh.items.find((i) => i.id === id).label)).join('、')}</li>`).join('')}</ul><button class="ghost" id="goto-miss">未入力の欄へ移動</button>` : ''),
+  ];
+  if (c.zero) list.push(li(false, 'この月の患者が0名です。入力漏れでないことを確認し、事情を記載してください'));
+  const blocked = !c.can_close_now || c.pending || c.missing_rows;
+  return `<section class="card close"><h2>月の締め</h2>
+    <p class="sub">月が終わったら、入力漏れがないことを確認して締めます。締めた月は修正できなくなります。</p>
+    <ul class="checks">${list.join('')}</ul>
+    ${c.zero ? '<input type="text" id="zero-note" maxlength="200" placeholder="例: 院の改装のため休診" aria-label="患者が0名の事情" class="wide">' : ''}
+    <button class="btn" id="close-btn" ${blocked ? 'disabled' : ''}>この月を締める</button></section>`;
+}
+
 const DAY_MAX = { d10: 10, d15: 15, d20: 20, dend: 31, parts: 99 };
 function sheetHtml(sh) {
   const showCum = sh.items.some((i) => i.key === 'dend');
   const head = `<th>ID</th><th>氏名</th><th>生年月日</th><th>事故日</th><th>初診日</th>
-    ${sh.items.map((i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`).join('')}${showCum ? '<th class="num">累計通院日数</th>' : ''}`;
+    ${sh.items.map((i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`).join('')}${showCum ? '<th class="num">累計通院日数</th>' : ''}<th>未入力の事情</th>`;
+  const frozen = sh.locked || !!sh.close; // ロック中・締め済みは入力不可
   const row = (r, existing) => {
     const ended = r.state === 'ended';
-    const ro = ended || sh.locked; // 終了済み・ロック中は入力不可
+    const ro = ended || frozen; // 終了済み・ロック・締め済みは入力不可
     const date = (field, v) => ro ? `<td>${esc(v)}</td>` : `<td>${dateInput(`data-patient="${r.patient_id}" data-field="${field}" value="${esc(v)}" aria-label="${field === 'accident_date' ? '事故日' : '初診日'}"`)}</td>`;
     const cell = (i) => {
       const v = r.vals[i.id], at = `data-rec="${r.record_id}" data-item="${i.id}"`;
       if (i.type === 'check') return `<td class="chk"><input type="checkbox" ${at} ${v ? 'checked' : ''} ${ro ? 'disabled' : ''} aria-label="${esc(i.label)}"></td>`;
-      return ro ? `<td class="num">${yen(v)}</td>` : `<td class="num"><input type="number" min="0" step="1" ${DAY_MAX[i.key] ? `max="${DAY_MAX[i.key]}"` : ''} ${at} value="${v}"></td>`;
+      // 未入力（0 を入力した場合は入力済み）は淡い赤。事情を記載済みなら淡い黄色
+      const miss = r.missing.includes(i.id), cls = `num${miss ? ` miss${r.note.trim() ? ' excused' : ''}` : ''}`;
+      return ro ? `<td class="${cls}">${miss ? '' : yen(v)}</td>` : `<td class="${cls}"><input type="number" min="0" step="1" ${DAY_MAX[i.key] ? `max="${DAY_MAX[i.key]}"` : ''} ${at} value="${miss ? '' : v}" ${miss ? 'aria-invalid="true"' : ''}></td>`;
     };
     return `<tr class="${ended ? 'ended' : ''}"><td>${esc(r.code)}</td><td>${esc(r.name)}${r.multi ? ` <span class="tag ended">事故${r.accident_no}件目</span>` : ''}</td><td>${esc(r.birth)}</td>
       ${date('accident_date', r.accident_date)}${date('first_visit', r.first_visit)}
       ${sh.items.map(cell).join('')}
       ${showCum ? `<td class="calc">${r.cumulative}</td>` : ''}
+      <td class="why">${r.missing.length || r.note ? (frozen ? esc(r.note) : `<input type="text" data-note="${r.record_id}" maxlength="200" placeholder="例: 請求金額は協議中" value="${esc(r.note)}" aria-label="未入力の事情">`) : ''}</td>
       ${existing ? `<td><span class="tag ${r.state}">${{ pending: '未確認', confirmed: '継続', ended: '終了' }[r.state]}</span></td>
-        <td>${sh.locked ? '' : ended ? `<button class="ghost" data-rec="${r.record_id}" data-state="pending">終了を取消</button>`
+        <td>${frozen ? '' : ended ? `<button class="ghost" data-rec="${r.record_id}" data-state="pending">終了を取消</button>`
           : `${r.state === 'pending' ? `<button class="btn" data-rec="${r.record_id}" data-state="confirmed">継続</button> ` : ''}<button class="ghost danger" data-rec="${r.record_id}" data-state="ended">終了</button>`}</td>` : ''}
     </tr>`;
   };
@@ -165,10 +206,10 @@ function sheetHtml(sh) {
   const lockBar = sh.locked
     ? `<div class="note">この月は編集ロック中です（月が終わって2か月経過）。${S.me.role === 'admin' ? `<button class="ghost" data-lock="0">ロックを解除</button>` : '修正が必要な場合は運営にご連絡ください。'}</div>`
     : (S.me.role === 'admin' && sh.past ? `<div class="note">この月は運営によりロック解除中です。<button class="ghost" data-lock="1">再ロック</button></div>` : '');
-  return `${lockBar}
+  return `${closePanel(sh)}${lockBar}
     <section class="card"><h2>新規患者（今月から通院）</h2><p class="sub">${esc(sh.clinic.name)} ／ ${esc(sh.ym)}</p>
-      ${sh.new.length ? `<table><thead><tr>${head}</tr></thead><tbody>${sh.new.map((r) => row(r, false)).join('')}${sumRow('小計', sh.totals.new, '')}</tbody></table>` : '<div class="empty">新規の患者はありません</div>'}
-      ${sh.locked ? '' : `<form id="add" class="inline-form">
+      ${sh.new.length ? `<table><thead><tr>${head}</tr></thead><tbody>${sh.new.map((r) => row(r, false)).join('')}${sumRow('小計', sh.totals.new, '<td></td>')}</tbody></table>` : '<div class="empty">新規の患者はありません</div>'}
+      ${frozen ? '' : `<form id="add" class="inline-form">
         <input name="name" placeholder="氏名" aria-label="氏名" required maxlength="50">
         <label class="f">生年月日${dateInput('name="birth" required')}</label>
         <label class="f">事故日${dateInput('name="accident_date" required')}</label>
@@ -179,7 +220,7 @@ function sheetHtml(sh) {
     <section class="card"><h2>既存患者（先月以前から継続）</h2>
       <p class="sub">通院日数・請求金額・請求部位数は毎月0から入力します（累計通院日数は自動集計）。弁護士紹介済みは前月の状態を引き継ぎます。通院を続けている患者は「継続」、通院をやめた患者は「終了」を押してください。</p>
       ${pendingCount ? `<div class="note">未確認の患者が ${pendingCount} 名います</div>` : ''}
-      ${sh.existing.length ? `<table><thead><tr>${head}<th>状態</th><th></th></tr></thead><tbody>${sh.existing.map((r) => row(r, true)).join('')}${sumRow('小計（終了を除く）', sh.totals.existing, '<td></td><td></td>')}</tbody></table>` : '<div class="empty">既存の患者はありません</div>'}
+      ${sh.existing.length ? `<table><thead><tr>${head}<th>状態</th><th></th></tr></thead><tbody>${sh.existing.map((r) => row(r, true)).join('')}${sumRow('小計（終了を除く）', sh.totals.existing, '<td></td><td></td><td></td>')}</tbody></table>` : '<div class="empty">既存の患者はありません</div>'}
     </section>
     <section class="card"><h2>院合計</h2><table><thead><tr><th colspan="5"></th>${sh.items.map((i) => `<th class="${i.type === 'check' ? 'chk' : 'num'}">${esc(i.label)}</th>`).join('')}${showCum ? '<th class="num">累計通院日数</th>' : ''}</tr></thead>
       <tbody>${sumRow('新規 + 既存（終了を除く）', sh.totals.all, '')}</tbody></table></section>`;
@@ -249,7 +290,7 @@ function renderSummary() {
   const FIELDS = ['patients', 'new_patients', 'ended', 'dend', 'amount', 'parts', 'lawyer'];
   const total = (rows) => rows.reduce((t, r) => { for (const f of FIELDS) t[f] = add(t[f], r[f]); return t; }, {});
   const line = (label, r, cls = '', company = '') => `<tr class="${cls}"><td>${esc(company)}</td><td>${esc(label)}</td><td class="num">${num(r.patients)}</td><td class="num">${num(r.new_patients)}</td><td class="num">${num(r.ended)}</td>
-    <td class="num">${num(r.dend)}</td><td class="num">${num(r.amount)}</td><td class="num">${num(r.parts)}</td><td class="num">${r.lawyer == null ? '−' : `${r.lawyer}件（${r.patients ? Math.round((r.lawyer / r.patients) * 100) : 0}%）`}</td></tr>`;
+    <td class="num">${num(r.dend)}</td><td class="num">${num(r.amount)}</td><td class="num">${num(r.parts)}</td><td class="num">${r.lawyer == null ? '−' : `${r.lawyer}件（${r.patients ? Math.round((r.lawyer / r.patients) * 100) : 0}%）`}</td><td>${r.closed === undefined ? '' : r.closed ? '<span class="tag confirmed">締め済み</span>' : sm.ym < curYm() ? '<span class="tag pending">未締め</span>' : '<span class="tag ended">入力中</span>'}</td></tr>`;
   const groups = [...new Set(sm.rows.map((r) => r.company_id))].map((id) => sm.rows.filter((r) => r.company_id === id));
   let body = '';
   for (const g of groups) {
@@ -261,7 +302,7 @@ function renderSummary() {
     <div class="bar"><button class="ghost" id="sm-prev">◀</button>${monthSelect('sm-ym', sm.ym)}<button class="ghost" id="sm-next" aria-label="翌月">▶</button><button class="ghost" id="sm-today" ${sm.ym === curYm() ? 'disabled' : ''}>当月</button></div>
     <div class="err" id="err"></div>
     <section class="card"><h2>月別集計</h2><p class="sub">終了した患者は含みません。通院日数は「末日」時点の合計です。</p>
-      <table><thead><tr><th>会社</th><th>院</th><th class="num">患者数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th></tr></thead>
+      <table><thead><tr><th>会社</th><th>院</th><th class="num">患者数</th><th class="num">うち新規</th><th class="num">終了</th><th class="num">通院日数（末日）</th><th class="num">請求金額</th><th class="num">請求部位数</th><th class="num">弁護士紹介済み</th><th>締め</th></tr></thead>
       <tbody>${body}</tbody></table></section>`;
   const go = async (ym) => { try { await loadSummary(ym); renderSummary(); } catch (e) { document.getElementById('err').textContent = e.message; } };
   document.getElementById('sm-prev').onclick = () => go(shiftYm(sm.ym, -1));

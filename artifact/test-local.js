@@ -114,3 +114,47 @@ test('保存と復元、サンプルに戻す', async () => {
   b.reset();
   assert.ok(!(await b.call('GET', '/api/patients')).some((c) => c.name === '保存'));
 });
+
+// ---- 締め（サーバー版と同じ規則） ----
+const cb = (clinic, ym, note) => ({ clinic_id: clinic, ym, ...(note !== undefined ? { note } : {}) });
+
+test('締め: 当月は不可、未入力があると不可、事情の記載で可、締め後は編集不可、解除は運営のみ', async () => {
+  const api = await as(mk(), 'a1@example.com');
+  assert.equal(await status(api.call('POST', '/api/closes', cb(1, CUR))), 400); // 当月
+  // サンプルの前月は 佐藤 花子 の請求金額・部位数が未入力
+  const s = await api.call('GET', `/api/sheet?clinic_id=1&ym=${PREV}`);
+  const hanako = s.new.find((r) => r.name === '佐藤 花子');
+  assert.deepEqual(hanako.missing.sort(), [ID.amount, ID.parts].sort());
+  assert.equal(s.check.missing_rows, 1);
+  await assert.rejects(api.call('POST', '/api/closes', cb(1, PREV)), /未入力のある患者が1名/);
+  await api.call('PUT', `/api/records/${hanako.record_id}/note`, { note: '請求金額・部位数は協議中' });
+  assert.equal((await api.call('GET', `/api/sheet?clinic_id=1&ym=${PREV}`)).check.excused_rows, 1);
+  await api.call('POST', '/api/closes', cb(1, PREV));
+  const closed = await api.call('GET', `/api/sheet?clinic_id=1&ym=${PREV}`);
+  assert.equal(closed.close.closed_by, 'A院 担当');
+  assert.equal(await status(put(api, hanako.record_id, 'amount', 1)), 423);
+  assert.equal(await status(api.call('POST', '/api/closes', cb(1, PREV))), 409);
+  assert.equal(await status(api.call('POST', '/api/closes/reopen', cb(1, PREV))), 403);
+  await as(api, 'admin@example.com');
+  await api.call('POST', '/api/closes/reopen', cb(1, PREV));
+  assert.equal(await status(put(api, hanako.record_id, 'amount', 1)), 200);
+});
+
+test('締め: 0 は入力済み、消すと未入力、未確認の既存患者・患者0名の扱い', async () => {
+  const api = await as(mk(), 'a2@example.com'); // A2院は3か月前には患者がいない
+  const Z = ymOf(-3);
+  assert.equal((await api.call('GET', `/api/sheet?clinic_id=2&ym=${Z}`)).check.zero, true);
+  await assert.rejects(api.call('POST', '/api/closes', cb(2, Z)), /患者が0名/);
+  await api.call('POST', '/api/closes', cb(2, Z, '院の改装で休診'));
+  assert.equal((await api.call('GET', `/api/sheet?clinic_id=2&ym=${Z}`)).close.note, '院の改装で休診');
+
+  await as(api, 'a1@example.com');
+  const cur = await api.call('GET', `/api/sheet?clinic_id=1&ym=${CUR}`);
+  const row = cur.existing.find((r) => r.name === '佐藤 花子'); // 前月から引き継ぎ、未確認
+  assert.equal(row.state, 'pending');
+  assert.equal(row.missing.length, 6); // 引き継がれるのは弁護士紹介済みだけ
+  await put(api, row.record_id, 'd10', 0);
+  assert.ok(!(await api.call('GET', `/api/sheet?clinic_id=1&ym=${CUR}`)).existing.find((r) => r.name === '佐藤 花子').missing.includes(ID.d10));
+  await put(api, row.record_id, 'd10', '');
+  assert.ok((await api.call('GET', `/api/sheet?clinic_id=1&ym=${CUR}`)).existing.find((r) => r.name === '佐藤 花子').missing.includes(ID.d10));
+});

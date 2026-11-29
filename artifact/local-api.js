@@ -1,7 +1,7 @@
 // ブラウザ内だけで動く体験版のデータ層とAPI。server.js と同じ画面APIを、サーバー・DBなしで実装している。
 // データはブラウザの localStorage に保存（使えない環境ではメモリのみ）。本番の仕様確認と操作の体験用。
 export function createLocalApi(storage, now = () => new Date()) {
-  const KEY = 'chiryoin-demo-v2';
+  const KEY = 'chiryoin-demo-v3';
   const err = (status, message) => Object.assign(new Error(message), { status });
   const bad = (m) => err(400, m);
   const forbidden = (m = '権限がありません') => err(403, m);
@@ -24,7 +24,7 @@ export function createLocalApi(storage, now = () => new Date()) {
     ['amount', '請求金額', 'number', 0], ['parts', '請求部位数', 'number', 0], ['lawyer', '弁護士紹介済み', 'check', 1],
   ];
   function seedData() {
-    const db = { n: { company: 2, clinic: 3, item: 7, person: 0, patient: 0, record: 0 }, unlocks: [] };
+    const db = { n: { company: 2, clinic: 3, item: 7, person: 0, patient: 0, record: 0 }, unlocks: [], closes: [] };
     db.companies = [{ id: 1, name: 'A社' }, { id: 2, name: 'B社' }];
     db.clinics = [{ id: 1, company_id: 1, name: 'A院', manager: '山田' }, { id: 2, company_id: 1, name: 'A2院', manager: '佐藤' }, { id: 3, company_id: 2, name: 'B院', manager: '鈴木' }];
     db.items = ITEMS.map(([key, label, type, carry], i) => ({ id: i + 1, key, label, type, carry }));
@@ -45,13 +45,16 @@ export function createLocalApi(storage, now = () => new Date()) {
       const c = { id: ++db.n.patient, person_id: p.id, company_id: cl.company_id, clinic_id: clinic, accident_no: db.patients.filter((x) => x.person_id === p.id).length + 1, accident_date: accident, first_visit: first, first_month: firstMonth, ended_month: null };
       db.patients.push(c);
       for (const [ym, v] of recs) {
-        db.records.push({ id: ++db.n.record, patient_id: c.id, ym, state: 'confirmed', vals: { [id('d10')]: v[0], [id('d15')]: v[1], [id('d20')]: v[2], [id('dend')]: v[3], [id('amount')]: v[4], [id('parts')]: v[5], [id('lawyer')]: v[6] } });
+        const keys = ['d10', 'd15', 'd20', 'dend', 'amount', 'parts', 'lawyer'];
+        const vals = {};
+        keys.forEach((k, i) => { if (v[i] !== null) vals[id(k)] = v[i]; }); // null = 未入力（サンプル）
+        db.records.push({ id: ++db.n.record, patient_id: c.id, ym, state: 'confirmed', note: '', vals });
       }
     };
     add(1, '田中 美咲', '1990-06-15', `${p2}-03`, `${p2}-06`, p2, [[p2, [4, 7, 10, 14, 150000, 3, 0]], [p1, [3, 6, 9, 12, 128000, 3, 1]]]);
     add(1, '山田 太郎', '1975-04-02', `${p1}-05`, `${p1}-08`, p1, [[p1, [5, 8, 12, 15, 168000, 3, 1]]]);
     add(1, '山田 太郎', '1975-04-02', `${cur}-02`, `${cur}-04`, cur, [[cur, [2, 0, 0, 0, 0, 1, 0]]]); // 同じ人の2件目の事故
-    add(1, '佐藤 花子', '1988-09-10', `${p1}-12`, `${p1}-13`, p1, [[p1, [4, 7, 10, 13, 132000, 2, 0]]]);
+    add(1, '佐藤 花子', '1988-09-10', `${p1}-12`, `${p1}-13`, p1, [[p1, [4, 7, 10, 13, null, null, 0]]]); // 請求金額・部位数は未入力（締めのデモ用）
     add(2, '鈴木 一郎', '1968-11-23', `${p1}-02`, `${p1}-03`, p1, [[p1, [3, 5, 8, 9, 90000, 2, 0]]]);
     add(3, '高橋 次郎', '1982-01-30', `${p1}-10`, `${p1}-11`, p1, [[p1, [5, 9, 13, 16, 176000, 4, 1]]]);
     return db;
@@ -82,7 +85,11 @@ export function createLocalApi(storage, now = () => new Date()) {
 
   // ---- ロック ----
   const isLocked = (clinicId, ym) => curYm() > addYm(ym, LOCK_MONTHS) && !db.unlocks.some((u) => u.clinic_id === clinicId && u.ym === ym);
-  const assertEditable = (clinicId, ym) => { if (isLocked(clinicId, ym)) throw err(423, `${ym} は編集ロックされています。解除は運営にご依頼ください`); };
+  const closeOf = (clinicId, ym) => db.closes.find((x) => x.clinic_id === clinicId && x.ym === ym);
+  const assertEditable = (clinicId, ym) => {
+    if (isLocked(clinicId, ym)) throw err(423, `${ym} は編集ロックされています。解除は運営にご依頼ください`);
+    if (closeOf(clinicId, ym)) throw err(423, `${ym} は締め済みです。修正が必要な場合は運営に締めの解除をご依頼ください`);
+  };
 
   // ---- 検証 ----
   const DAY_KEYS = ['d10', 'd15', 'd20', 'dend'];
@@ -94,9 +101,11 @@ export function createLocalApi(storage, now = () => new Date()) {
       if (it.type === 'check') {
         if (raw !== true && raw !== false && raw !== 0 && raw !== 1) throw bad(`${it.label}の値が不正です`);
         vals[it.id] = raw ? 1 : 0;
+      } else if (raw === '' || raw === null) {
+        delete vals[it.id]; // 入力を消して「未入力」に戻す
       } else {
         const n = Number(raw);
-        if (raw === '' || raw === null || !Number.isInteger(n) || n < 0) throw bad(`${it.label}は0以上の整数で入力してください`);
+        if (!Number.isInteger(n) || n < 0) throw bad(`${it.label}は0以上の整数で入力してください`);
         if (n > maxOf(it.key, ym)) throw bad(`${it.label}は${maxOf(it.key, ym).toLocaleString('ja-JP')}以下で入力してください`);
         vals[it.id] = n;
       }
@@ -126,7 +135,7 @@ export function createLocalApi(storage, now = () => new Date()) {
       const prev = db.records.filter((r) => r.patient_id === c.id && r.ym < ym).sort((a, b) => (a.ym < b.ym ? 1 : -1))[0];
       const vals = {};
       for (const k of carryIds) if (prev && prev.vals[k] !== undefined) vals[k] = prev.vals[k];
-      db.records.push({ id: ++db.n.record, patient_id: c.id, ym, vals, state: 'pending' });
+      db.records.push({ id: ++db.n.record, patient_id: c.id, ym, vals, state: 'pending', note: '' });
     }
   }
   const codeOf = (companyId, p, c) => `C${companyId}-${String(p.seq).padStart(4, '0')}-${c.accident_no}`;
@@ -143,7 +152,8 @@ export function createLocalApi(storage, now = () => new Date()) {
       const c = db.patients.find((x) => x.id === r.patient_id), p = db.persons.find((x) => x.id === c.person_id);
       const shown = {};
       for (const it of items) shown[it.id] = Number(r.vals[it.id] || 0);
-      return { record_id: r.id, patient_id: c.id, person_id: p.id, seq: p.seq, code: codeOf(clinic.company_id, p, c), name: p.name, birth: p.birth,
+      const missing = items.filter((i) => i.type === 'number' && r.vals[i.id] === undefined).map((i) => i.id);
+      return { missing, note: r.note || '', record_id: r.id, patient_id: c.id, person_id: p.id, seq: p.seq, code: codeOf(clinic.company_id, p, c), name: p.name, birth: p.birth,
         accident_date: c.accident_date, first_visit: c.first_visit, accident_no: c.accident_no, multi: accidentCount[p.id] > 1, vals: shown,
         cumulative: cumulative[c.id] || 0, state: r.state, isNew: c.first_month === ym };
     }).sort((a, b) => a.seq - b.seq || a.accident_no - b.accident_no);
@@ -155,7 +165,11 @@ export function createLocalApi(storage, now = () => new Date()) {
     };
     const live = (l) => l.filter((r) => r.state !== 'ended');
     const newP = rows.filter((r) => r.isNew), existing = rows.filter((r) => !r.isNew);
+    const closed = closeOf(clinic.id, ym);
+    const check = { can_close_now: ym < curYm(), zero: rows.length === 0, pending: rows.filter((r) => r.state === 'pending').length,
+      missing_rows: rows.filter((r) => r.missing.length && !r.note.trim()).length, excused_rows: rows.filter((r) => r.missing.length && r.note.trim()).length };
     return { clinic, ym, items, locked: isLocked(clinic.id, ym), past: curYm() > addYm(ym, LOCK_MONTHS), new: newP, existing,
+      close: closed ? { closed_at: closed.closed_at, closed_by: db.users.find((u) => u.email === closed.closed_by)?.name ?? closed.closed_by, note: closed.note } : null, check,
       totals: { new: sum(live(newP)), existing: sum(live(existing)), all: sum(live(rows)) } };
   }
   function recordOf(u, id) {
@@ -212,7 +226,7 @@ export function createLocalApi(storage, now = () => new Date()) {
     const accidentNo = Math.max(0, ...db.patients.filter((c) => c.person_id === p.id).map((c) => c.accident_no)) + 1;
     const c = { id: ++db.n.patient, person_id: p.id, company_id: clinic.company_id, clinic_id: clinic.id, accident_no: accidentNo, accident_date: body.accident_date, first_visit: body.first_visit, first_month: body.ym, ended_month: null };
     db.patients.push(c);
-    db.records.push({ id: ++db.n.record, patient_id: c.id, ym: body.ym, vals: {}, state: 'confirmed' });
+    db.records.push({ id: ++db.n.record, patient_id: c.id, ym: body.ym, vals: {}, state: 'confirmed', note: '' });
     return { ok: true, existing_person: existingPerson, accident_no: accidentNo };
   });
 
@@ -250,6 +264,40 @@ export function createLocalApi(storage, now = () => new Date()) {
     return { ok: true };
   });
 
+  route('PUT', '/api/records/:id/note', ({ user, params, body }) => {
+    requireAuth(user);
+    const { r, c } = recordOf(user, params.id);
+    assertEditable(c.clinic_id, r.ym);
+    const note = String(body.note ?? '').trim();
+    if (note.length > 200) throw bad('事情は200文字以内で入力してください');
+    r.note = note;
+    return { ok: true };
+  });
+  route('POST', '/api/closes', ({ user, body }) => {
+    requireAuth(user);
+    const clinic = clinicOf(user, body.clinic_id);
+    const ym = body.ym;
+    if (!ymRe.test(ym || '')) throw bad('年月の形式が不正です');
+    const note = String(body.note ?? '').trim();
+    if (note.length > 200) throw bad('事情は200文字以内で入力してください');
+    if (closeOf(clinic.id, ym)) throw err(409, `${ym} は既に締め済みです`);
+    if (ym >= curYm()) throw bad('締めは月が終わってから行えます');
+    const { check } = buildSheet(clinic, ym);
+    const problems = [];
+    if (check.pending) problems.push(`継続か終了が未確認の患者が${check.pending}名います`);
+    if (check.missing_rows) problems.push(`未入力のある患者が${check.missing_rows}名います（入力するか、事情を記載してください）`);
+    if (check.zero && !note) problems.push('この月の患者が0名です（事情を記載してください）');
+    if (problems.length) throw bad(`締められません：${problems.join('／')}`);
+    db.closes.push({ clinic_id: clinic.id, ym, closed_by: user.email, closed_at: now().toISOString(), note: check.zero ? note : '' });
+    return { ok: true };
+  });
+  route('POST', '/api/closes/reopen', ({ user, body }) => {
+    if (requireAuth(user).role !== 'admin') throw forbidden();
+    const clinic = clinicOf(user, body.clinic_id);
+    if (!ymRe.test(body.ym || '')) throw bad('年月の形式が不正です');
+    db.closes = db.closes.filter((x) => !(x.clinic_id === clinic.id && x.ym === body.ym));
+    return { ok: true };
+  });
   route('POST', '/api/lock', ({ user, body }) => {
     if (requireAuth(user).role !== 'admin') throw forbidden();
     const clinic = clinicOf(user, body.clinic_id);
@@ -305,7 +353,7 @@ export function createLocalApi(storage, now = () => new Date()) {
       const total = (key) => { const it = items.find((i) => i.key === key); return it ? live.reduce((a, r) => a + Number(r.vals[it.id] || 0), 0) : null; };
       return { clinic_id: cl.id, clinic_name: cl.name, company_id: cl.company_id, company_name: coName(cl.company_id), patients: live.length,
         new_patients: live.filter((r) => db.patients.find((c) => c.id === r.patient_id).first_month === query.ym).length, ended: rows.length - live.length,
-        dend: total('dend'), amount: total('amount'), parts: total('parts'), lawyer: total('lawyer') };
+        dend: total('dend'), amount: total('amount'), parts: total('parts'), lawyer: total('lawyer'), closed: !!closeOf(cl.id, query.ym) };
     }) };
   });
 

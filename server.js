@@ -51,8 +51,10 @@ export function createApp({ db, devLogin = true }) {
   // ---- 編集ロック ----
   const isLocked = (clinicId, ym) => curYm() > addYm(ym, LOCK_MONTHS)
     && !get('SELECT 1 FROM month_unlocks WHERE clinic_id=? AND ym=?', clinicId, ym);
+  const closeOf = (clinicId, ym) => get('SELECT * FROM month_closes WHERE clinic_id=? AND ym=?', clinicId, ym);
   const assertEditable = (clinicId, ym) => {
     if (isLocked(clinicId, ym)) throw new HttpError(423, `${ym} は編集ロックされています。解除は運営にご依頼ください`);
+    if (closeOf(clinicId, ym)) throw new HttpError(423, `${ym} は締め済みです。修正が必要な場合は運営に締めの解除をご依頼ください`);
   };
 
   // ---- 日付・値の検証 ----
@@ -70,9 +72,11 @@ export function createApp({ db, devLogin = true }) {
       if (it.type === 'check') {
         if (raw !== true && raw !== false && raw !== 0 && raw !== 1) throw bad(`${it.label}の値が不正です`);
         vals[it.id] = raw ? 1 : 0;
+      } else if (raw === '' || raw === null) {
+        delete vals[it.id]; // 入力を消して「未入力」に戻す
       } else {
         const n = Number(raw);
-        if (raw === '' || raw === null || !Number.isInteger(n) || n < 0) throw bad(`${it.label}は0以上の整数で入力してください`);
+        if ( !Number.isInteger(n) || n < 0) throw bad(`${it.label}は0以上の整数で入力してください`);
         if (n > maxOf(it.key, ym)) throw bad(`${it.label}は${maxOf(it.key, ym).toLocaleString('ja-JP')}以下で入力してください`);
         vals[it.id] = n;
       }
@@ -120,14 +124,17 @@ export function createApp({ db, devLogin = true }) {
     }
     const accidentCount = Object.fromEntries(all('SELECT person_id, COUNT(*) n FROM patients WHERE company_id=? GROUP BY person_id', clinic.company_id).map((x) => [x.person_id, x.n]));
     const rows = all(
-      `SELECT r.id AS record_id, r.vals, r.state, c.id AS patient_id, c.accident_no, c.accident_date, c.first_visit, c.first_month,
+      `SELECT r.id AS record_id, r.vals, r.state, r.note, c.id AS patient_id, c.accident_no, c.accident_date, c.first_visit, c.first_month,
               p.id AS person_id, p.seq, p.name, p.birth
        FROM records r JOIN patients c ON c.id=r.patient_id JOIN persons p ON p.id=c.person_id
        WHERE c.clinic_id=? AND r.ym=? ORDER BY p.seq, c.accident_no`, clinic.id, ym).map((r) => {
       const vals = JSON.parse(r.vals);
       const shown = {};
       for (const it of items) shown[it.id] = Number(vals[it.id] || 0);
+      // 未入力 = 数値項目で値が一度も入力されていないもの（0 を入力した場合は入力済み）。チェック項目は未チェックも有効な回答
+      const missing = items.filter((i) => i.type === 'number' && vals[i.id] === undefined).map((i) => i.id);
       return {
+        missing, note: r.note,
         record_id: r.record_id, patient_id: r.patient_id, person_id: r.person_id,
         code: `C${clinic.company_id}-${String(r.seq).padStart(4, '0')}-${r.accident_no}`,
         name: r.name, birth: r.birth, accident_date: r.accident_date, first_visit: r.first_visit,
@@ -144,8 +151,18 @@ export function createApp({ db, devLogin = true }) {
     const live = (list) => list.filter((r) => r.state !== 'ended');
     const newP = rows.filter((r) => r.isNew);
     const existing = rows.filter((r) => !r.isNew);
+    const closed = closeOf(clinic.id, ym);
+    const check = {
+      can_close_now: ym < curYm(), // 月が終わってから締められる
+      zero: rows.length === 0, // 患者0名の月は事情の記載が必要
+      pending: rows.filter((r) => r.state === 'pending').length, // 継続/終了が未確認
+      missing_rows: rows.filter((r) => r.missing.length && !r.note.trim()).length, // 未入力があり事情も未記載
+      excused_rows: rows.filter((r) => r.missing.length && r.note.trim()).length, // 未入力だが事情を記載済み
+    };
     return {
       clinic, ym, items, locked: isLocked(clinic.id, ym), past: curYm() > addYm(ym, LOCK_MONTHS), new: newP, existing,
+      close: closed ? { closed_at: closed.closed_at, closed_by: get('SELECT name FROM users WHERE email=?', closed.closed_by)?.name ?? closed.closed_by, note: closed.note } : null,
+      check,
       totals: { new: sum(live(newP)), existing: sum(live(existing)), all: sum(live(rows)) },
     };
   }
@@ -248,6 +265,47 @@ export function createApp({ db, devLogin = true }) {
     return { ok: true };
   });
 
+  // 未入力の事情（協議中など）。記載があればその患者は締めの入力チェックを免除される
+  route('PUT', '/api/records/:id/note', ({ user, params, body }) => {
+    requireAuth(user);
+    const r = recordOf(user, params.id);
+    assertEditable(r.clinic_id, r.ym);
+    const note = String(body.note ?? '').trim();
+    if (note.length > 200) throw bad('事情は200文字以内で入力してください');
+    run('UPDATE records SET note=? WHERE id=?', note, r.id);
+    return { ok: true };
+  });
+
+  // 月の締め。月が終わってから、入力漏れ（未確認・未入力・患者0名）がない（または事情を記載した）場合だけ締められる
+  route('POST', '/api/closes', ({ user, body }) => {
+    requireAuth(user);
+    const clinic = clinicOf(user, body.clinic_id);
+    const ym = body.ym;
+    if (!ymRe.test(ym || '')) throw bad('年月の形式が不正です');
+    const note = String(body.note ?? '').trim();
+    if (note.length > 200) throw bad('事情は200文字以内で入力してください');
+    return tx(() => {
+      if (closeOf(clinic.id, ym)) throw new HttpError(409, `${ym} は既に締め済みです`);
+      if (ym >= curYm()) throw bad('締めは月が終わってから行えます');
+      const { check } = buildSheet(clinic, ym);
+      const problems = [];
+      if (check.pending) problems.push(`継続か終了が未確認の患者が${check.pending}名います`);
+      if (check.missing_rows) problems.push(`未入力のある患者が${check.missing_rows}名います（入力するか、事情を記載してください）`);
+      if (check.zero && !note) problems.push('この月の患者が0名です（事情を記載してください）');
+      if (problems.length) throw bad(`締められません：${problems.join('／')}`);
+      run('INSERT INTO month_closes(clinic_id,ym,closed_by,closed_at,note) VALUES (?,?,?,?,?)', clinic.id, ym, user.email, new Date().toISOString(), check.zero ? note : '');
+      return { ok: true };
+    });
+  });
+  // 締めの解除は運営のみ
+  route('POST', '/api/closes/reopen', ({ user, body }) => {
+    if (requireAuth(user).role !== 'admin') throw forbidden();
+    const clinic = clinicOf(user, body.clinic_id);
+    if (!ymRe.test(body.ym || '')) throw bad('年月の形式が不正です');
+    run('DELETE FROM month_closes WHERE clinic_id=? AND ym=?', clinic.id, body.ym);
+    return { ok: true };
+  });
+
   // 既存患者の継続確認 / 終了 / 取消
   route('POST', '/api/records/:id/state', ({ user, params, body }) => {
     requireAuth(user);
@@ -334,6 +392,7 @@ export function createApp({ db, devLogin = true }) {
           clinic_id: cl.id, clinic_name: cl.name, company_id: cl.company_id, company_name: coName(cl.company_id),
           patients: live.length, new_patients: live.filter((r) => r.first_month === ym).length, ended: rows.length - live.length,
           dend: total('dend'), amount: total('amount'), parts: total('parts'), lawyer: total('lawyer'),
+          closed: !!closeOf(cl.id, ym),
         };
       }),
     }));
